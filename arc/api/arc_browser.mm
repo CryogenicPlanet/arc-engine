@@ -134,7 +134,7 @@ namespace {
 static_assert(BrowserWindowInterface::TYPE_NORMAL == 0);
 static_assert(BrowserWindowInterface::TYPE_POPUP == 1);
 static_assert(BrowserWindowInterface::TYPE_APP_POPUP == 4);
-static_assert(BrowserWindowInterface::TYPE_PICTURE_IN_PICTURE == 5);
+static_assert(BrowserWindowInterface::TYPE_FLOATING == 5);
 
 void NotifyTabChange(ArcBrowser* browser, ArcWebContents* contents, NSString* change) {
   if (browser && contents) {
@@ -439,7 +439,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     case BrowserWindowInterface::TYPE_NORMAL: return 0;
     case BrowserWindowInterface::TYPE_POPUP: return 1;
     case BrowserWindowInterface::TYPE_APP_POPUP: return 2;
-    case BrowserWindowInterface::TYPE_PICTURE_IN_PICTURE: return 3;
+    case BrowserWindowInterface::TYPE_FLOATING: return 3;
     // Original 42fad78 accepts only Chrome 0/1/4/5 (mask 0x33), trapping
     // unsupported live browser types rather than reporting normal/default.
     default: CHECK(false) << "Unsupported Arc browser type";

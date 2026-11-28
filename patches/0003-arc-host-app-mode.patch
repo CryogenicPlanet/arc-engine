@@ -129,7 +129,7 @@ index dc97352790..a32bda9a53 100644
 +
  #endif  // CHROME_APP_CHROME_MAIN_H_
 diff --git a/chrome/browser/chrome_browser_application_mac.mm b/chrome/browser/chrome_browser_application_mac.mm
-index 823b03b27c..82de8160f3 100644
+index bf09ca8ff0..5fb5257eab 100644
 --- a/chrome/browser/chrome_browser_application_mac.mm
 +++ b/chrome/browser/chrome_browser_application_mac.mm
 @@ -37,6 +37,12 @@
@@ -181,10 +181,10 @@ index b269f1610a..712a1eb4d3 100644
    [AppController.sharedController didEndMainMessageLoop];
  }
 diff --git a/chrome/browser/ui/autofill/address_bubbles_controller.cc b/chrome/browser/ui/autofill/address_bubbles_controller.cc
-index 86828b91de..559fe26725 100644
+index f422e81db8..a135773626 100644
 --- a/chrome/browser/ui/autofill/address_bubbles_controller.cc
 +++ b/chrome/browser/ui/autofill/address_bubbles_controller.cc
-@@ -312,10 +312,13 @@ void AddressBubblesController::SetUpBubble(
+@@ -313,10 +313,13 @@ void AddressBubblesController::SetUpBubble(
  }
  
  void AddressBubblesController::MaybeShowIOSDektopAddressPromo() {
@@ -203,10 +203,10 @@ index 86828b91de..559fe26725 100644
    // Verify if user is eligible for iOS promo, and attempt showing if they are.
    ios_promos_utils::VerifyIOSPromoEligibility(
 diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
-index 07de580deb..57d61b0646 100644
+index 4e9be10d04..1fbc0908de 100644
 --- a/chrome/browser/ui/browser.cc
 +++ b/chrome/browser/ui/browser.cc
-@@ -306,7 +306,10 @@ Browser::Browser(BrowserWindowCreateParams params)
+@@ -304,7 +304,10 @@ Browser::Browser(BrowserWindowCreateParams params)
    features_ = std::make_unique<BrowserWindowFeatures>();
    features_->Init(this);
  
@@ -218,7 +218,7 @@ index 07de580deb..57d61b0646 100644
      CHECK_IS_TEST() << "BrowserWindowCreateParams::window is a test-only param";
    }
    window_ =
-@@ -615,6 +618,16 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+@@ -613,6 +616,16 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
  }
  
  void Browser::TabStripEmpty() {
@@ -236,10 +236,10 @@ index 07de580deb..57d61b0646 100644
    // window's native widget. Destroying it mid-gesture would strand the drag, so
    // let TabDragController take ownership of closing this browser once the drag
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index b68f089aeb..ba6c58c396 100644
+index 764e295293..3b046d993e 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -1184,8 +1184,13 @@ BrowserWindow* BrowserWindow::FindBrowserWindowWithWebContents(
+@@ -1196,8 +1196,13 @@ BrowserWindow* BrowserWindow::FindBrowserWindowWithWebContents(
      return BrowserView::GetBrowserViewForNativeWindow(
          widget->GetNativeWindow());
    }

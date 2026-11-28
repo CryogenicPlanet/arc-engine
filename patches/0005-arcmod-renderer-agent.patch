@@ -1,8 +1,8 @@
 diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
-index df80dfe84a..955464e1f0 100644
+index dab2e49bb9..323d35d280 100644
 --- a/chrome/renderer/BUILD.gn
 +++ b/chrome/renderer/BUILD.gn
-@@ -126,6 +126,7 @@ static_library("renderer") {
+@@ -127,6 +127,7 @@ static_library("renderer") {
    ]
  
    deps = [
@@ -11,7 +11,7 @@ index df80dfe84a..955464e1f0 100644
      "//base/allocator:buildflags",
      "//build:chromeos_buildflags",
 diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
-index d460c0fb69..7528d4e050 100644
+index 792412915d..2932d99a49 100644
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
 @@ -4,6 +4,8 @@
@@ -23,7 +23,7 @@ index d460c0fb69..7528d4e050 100644
  #include <functional>
  #include <memory>
  #include <optional>
-@@ -651,6 +653,11 @@ void ChromeContentRendererClient::ExposeInterfacesToBrowser(
+@@ -652,6 +654,11 @@ void ChromeContentRendererClient::ExposeInterfacesToBrowser(
  
  void ChromeContentRendererClient::RenderFrameCreated(
      content::RenderFrame* render_frame) {
@@ -35,7 +35,7 @@ index d460c0fb69..7528d4e050 100644
    ChromeRenderFrameObserver* render_frame_observer =
        new ChromeRenderFrameObserver(render_frame, web_cache_impl_.get());
    service_manager::BinderRegistry* registry = render_frame_observer->registry();
-@@ -1487,6 +1494,10 @@ ChromeContentRendererClient::CreateSpeechRecognitionClient(
+@@ -1489,6 +1496,10 @@ ChromeContentRendererClient::CreateSpeechRecognitionClient(
  
  void ChromeContentRendererClient::RunScriptsAtDocumentStart(
      content::RenderFrame* render_frame) {
@@ -47,10 +47,10 @@ index d460c0fb69..7528d4e050 100644
    extensions::ExtensionsRendererClient::Get()->RunScriptsAtDocumentStart(
        render_frame);
 diff --git a/third_party/blink/public/BUILD.gn b/third_party/blink/public/BUILD.gn
-index 6dc75e2d3f..47a03652ff 100644
+index b40fe89390..55f7148ed5 100644
 --- a/third_party/blink/public/BUILD.gn
 +++ b/third_party/blink/public/BUILD.gn
-@@ -253,6 +253,7 @@ source_set("blink_headers") {
+@@ -258,6 +258,7 @@ source_set("blink_headers") {
      "platform/web_worker_fetch_context.h",
      "platform/websocket_handshake_throttle.h",
      "platform/websocket_handshake_throttle_provider.h",
@@ -99,7 +99,7 @@ index 06f64de960..59fce13123 100644
    WebDOMEvent(Event*);
    operator Event*() const;
 diff --git a/third_party/blink/public/web/web_node.h b/third_party/blink/public/web/web_node.h
-index 51af56ccc9..4d4879dcbb 100644
+index 15be1e1db8..c302a7f31b 100644
 --- a/third_party/blink/public/web/web_node.h
 +++ b/third_party/blink/public/web/web_node.h
 @@ -92,6 +92,7 @@ class BLINK_EXPORT WebNode {
@@ -109,7 +109,7 @@ index 51af56ccc9..4d4879dcbb 100644
 +    kClick,
    };
  
-   static WebNode FromDomNodeId(int dom_node_id);
+   // Returns a null node for values that are not DOM Node wrappers.
 diff --git a/third_party/blink/renderer/core/exported/web_dom_event.cc b/third_party/blink/renderer/core/exported/web_dom_event.cc
 index 2333b72a9a..2ad0e1adb0 100644
 --- a/third_party/blink/renderer/core/exported/web_dom_event.cc
@@ -140,10 +140,10 @@ index 2333b72a9a..2ad0e1adb0 100644
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/blink/renderer/core/exported/web_node.cc
-index 3383e1d976..e85b20abcb 100644
+index ba1f630014..245dbf7d94 100644
 --- a/third_party/blink/renderer/core/exported/web_node.cc
 +++ b/third_party/blink/renderer/core/exported/web_node.cc
-@@ -96,6 +96,8 @@ const AtomicString& GetEventTypeName(WebNode::EventType event_type) {
+@@ -97,6 +97,8 @@ const AtomicString& GetEventTypeName(WebNode::EventType event_type) {
        return event_type_names::kKeyup;
      case WebNode::EventType::kKeypress:
        return event_type_names::kKeypress;
@@ -153,7 +153,7 @@ index 3383e1d976..e85b20abcb 100644
    NOTREACHED();
  }
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index 210e182a80..b4dcd8a2a3 100644
+index 5aca41e3ac..5073c2a695 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
 @@ -70,6 +70,7 @@

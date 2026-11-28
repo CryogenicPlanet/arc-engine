@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/read_anything/read_anything_side_panel_controller.cc b/chrome/browser/ui/read_anything/read_anything_side_panel_controller.cc
-index d22035c5d8..6d41d15bd7 100644
+index c5931f88fd..1780fff839 100644
 --- a/chrome/browser/ui/read_anything/read_anything_side_panel_controller.cc
 +++ b/chrome/browser/ui/read_anything/read_anything_side_panel_controller.cc
 @@ -4,6 +4,8 @@
@@ -11,7 +11,7 @@ index d22035c5d8..6d41d15bd7 100644
  #include <memory>
  #include <optional>
  
-@@ -243,7 +245,9 @@ void ReadAnythingSidePanelController::TabWillDetach(
+@@ -184,7 +186,9 @@ void ReadAnythingSidePanelController::TabWillDetach(
    if (!side_panel_ui) {
      // TODO(webium): create a SidePanelCoordinator for WebUIBrowser.
      // This is a temporary solution to avoid a crash.
@@ -49,7 +49,7 @@ index 98b9d2865c..cc4fe35aa1 100644
    // If restrict_urls_ is defined, it should be non-empty.
    DCHECK(!restrict_urls_.has_value() || !restrict_urls_->empty());
 diff --git a/ui/views/widget/native_widget_mac.mm b/ui/views/widget/native_widget_mac.mm
-index 4b50e18821..90f6b292ae 100644
+index 02db68344e..2cf60e662d 100644
 --- a/ui/views/widget/native_widget_mac.mm
 +++ b/ui/views/widget/native_widget_mac.mm
 @@ -4,6 +4,8 @@
@@ -61,7 +61,7 @@ index 4b50e18821..90f6b292ae 100644
  #include <ApplicationServices/ApplicationServices.h>
  #import <Cocoa/Cocoa.h>
  #include <CoreFoundation/CoreFoundation.h>
-@@ -585,8 +587,11 @@ void OnDidChangeFocus(View* focused_before, View* focused_now) override {
+@@ -598,8 +600,11 @@ void OnDidChangeFocus(View* focused_before, View* focused_now) override {
    // A peculiarity of the constrained window framework is that it permits a
    // dialog of ModalType::kWindow to have a null parent window; falling back to
    // a non-modal window in this case.

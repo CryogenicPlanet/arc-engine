@@ -310,7 +310,7 @@ BrowserWindowInterface* BrowserFor(content::WebContents* contents) {
   auto* helper = contents ? blocked_content::PopupBlockerTabHelper::FromWebContents(contents) : nullptr;
   if (!helper) { return; }
   for (const auto& [popup_id, url] : helper->GetBlockedPopupRequests()) {
-    helper->ShowBlockedPopup(popup_id, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+    helper->ShowBlockedPopup(popup_id, WindowOpenDisposition::kNewForegroundTab);
   }
 }
 

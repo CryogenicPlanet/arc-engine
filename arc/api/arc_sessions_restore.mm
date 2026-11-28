@@ -369,7 +369,7 @@ class SessionsLoadObserver : public sessions::TabRestoreServiceObserver {
   _activeRestore = std::make_unique<ScopedBrowserRestore>(_context, self);
   _factoryIDs = [[SessionsRestoreIDs alloc] init];
   _factoryPending = YES;
-  const auto result = service->RestoreEntryById(nullptr, identifier, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+  const auto result = service->RestoreEntryById(nullptr, identifier, WindowOpenDisposition::kNewForegroundTab);
   _factoryPending = NO;
   _factoryInsertion.reset();
   _activeRestore.reset();
@@ -511,7 +511,7 @@ class SessionsLoadObserver : public sessions::TabRestoreServiceObserver {
   // entries (ChromeTabRestoreServiceClient host gate, lead-owned patch).
   // Native TabRestoreService retains its complete group/split/history logic.
   ScopedFullRestoreIDs insertionIDs(wrapper, callbackIDs);
-  const auto restored = service->RestoreEntryById(context, restoreID, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+  const auto restored = service->RestoreEntryById(context, restoreID, WindowOpenDisposition::kNewForegroundTab);
   // The service has consumed the entry. Other browsers in this profile may
   // restore independently while this browser's posted callbacks are pending.
   _activeRestore.reset();
@@ -1124,7 +1124,7 @@ BOOL ArcSessionsDidInsertWebContents(ArcBrowser* browser, content::WebContents* 
     return;
   }
   ScopedSessionInsertion insertion(self, identifier);
-  service->RestoreEntryById(context, *restore_id, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+  service->RestoreEntryById(context, *restore_id, WindowOpenDisposition::kNewForegroundTab);
 }
 - (ArcWebContents*)restoreForeignTab:(ArcSessionTab*)tab {
   BrowserWindowInterface* browser = [self browser];

@@ -84,7 +84,7 @@ class ActionDelegate : public ExtensionActionDelegate,
   void RegisterCommand() override {}
   void UnregisterCommand() override {}
   bool IsShowingPopup() const override { return !!host_; }
-  gfx::NativeView GetPopupNativeView() override { return GetNativeView(); }
+  gfx::NativeView GetPopupNativeViewForTesting() override { return GetNativeView(); }
   gfx::NativeView GetNativeView() override {
     return host_ ? host_->host_contents()->GetNativeView() : gfx::NativeView();
   }
@@ -442,15 +442,15 @@ WindowOpenDisposition ExtensionOmniboxDisposition(long long disposition) {
   // Arc's public navigation ordinals differ from Chromium's. Recovered from
   // the original 0x42fc7e0 mapping; unrecognized native values use current tab.
   switch (disposition) {
-    case 0: return WindowOpenDisposition::IGNORE_ACTION;
+    case 0: return WindowOpenDisposition::kIgnoreAction;
     case 2:
     case 9:
-    case 10: return WindowOpenDisposition::NEW_FOREGROUND_TAB;
-    case 3: return WindowOpenDisposition::NEW_BACKGROUND_TAB;
-    case 5: return WindowOpenDisposition::NEW_WINDOW;
-    case 6: return WindowOpenDisposition::NEW_POPUP;
-    case 8: return WindowOpenDisposition::OFF_THE_RECORD;
-    default: return WindowOpenDisposition::CURRENT_TAB;
+    case 10: return WindowOpenDisposition::kNewForegroundTab;
+    case 3: return WindowOpenDisposition::kNewBackgroundTab;
+    case 5: return WindowOpenDisposition::kNewWindow;
+    case 6: return WindowOpenDisposition::kNewPopup;
+    case 8: return WindowOpenDisposition::kOffTheRecord;
+    default: return WindowOpenDisposition::kCurrentTab;
   }
 }
 

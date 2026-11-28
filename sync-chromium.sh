@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks out Google's Chromium 156.0.8078.48 (Arc 1.170.0's engine version) with macOS deps and hooks.
+# Checks out Google's Chromium (default 158.0.8127.89) with macOS deps and hooks.
 set -euo pipefail
 E="$(cd "$(dirname "$0")" && pwd)"
+VER="${1:-158.0.8127.89}"
 step() { echo "$(date -u +%FT%TZ) $*" | tee -a "$E/STATUS"; }
 [ -d "$E/depot_tools" ] || git clone -q https://chromium.googlesource.com/chromium/tools/depot_tools.git "$E/depot_tools"
 export PATH="$E/depot_tools:$PATH"
@@ -15,10 +16,21 @@ solutions = [{
   "custom_vars": {},
 }]
 GCLIENT
-step "gclient sync src@156.0.8078.48 (no history, with hooks)"
-gclient sync --revision src@refs/tags/156.0.8078.48 --no-history -D -j 16 >"$E/logs/gclient-sync.log" 2>&1 \
-  && step "SYNC DONE: $(du -sh "$E/chromium/src" | cut -f1), $(cat "$E/chromium/src/chrome/VERSION" | tr '\n' ' ')" \
-  || { step "SYNC FAILED (logs/gclient-sync.log)"; exit 1; }
+if [ -d "$E/chromium/src/.git" ]; then
+  # Existing shallow checkout: fetch only the target tag at depth 1 so gclient doesn't unshallow src.
+  step "shallow-fetch src@$VER"
+  git -C "$E/chromium/src" fetch --depth=1 --no-tags origin "refs/tags/$VER:refs/tags/$VER" >"$E/logs/gclient-sync.log" 2>&1
+  git -C "$E/chromium/src" checkout -f "refs/tags/$VER" >>"$E/logs/gclient-sync.log" 2>&1
+  step "gclient sync DEPS + hooks for $VER"
+  gclient sync --no-history -D -j 16 >>"$E/logs/gclient-sync.log" 2>&1 \
+    && step "SYNC DONE: $(du -sh "$E/chromium/src" | cut -f1), $(cat "$E/chromium/src/chrome/VERSION" | tr '\n' ' ')" \
+    || { step "SYNC FAILED (logs/gclient-sync.log)"; exit 1; }
+else
+  step "gclient sync src@$VER (no history, with hooks)"
+  gclient sync --revision "src@refs/tags/$VER" --no-history -D -j 16 >"$E/logs/gclient-sync.log" 2>&1 \
+    && step "SYNC DONE: $(du -sh "$E/chromium/src" | cut -f1), $(cat "$E/chromium/src/chrome/VERSION" | tr '\n' ' ')" \
+    || { step "SYNC FAILED (logs/gclient-sync.log)"; exit 1; }
+fi
 # Reapply our patches (a sync resets the tree). Already-applied patches are skipped.
 for p in "$E"/patches/*.patch; do
   [ -e "$p" ] || continue

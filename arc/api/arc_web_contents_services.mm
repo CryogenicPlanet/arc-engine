@@ -323,7 +323,8 @@ translate::TranslateManager* TranslateManagerFor(content::WebContents* contents)
   if (!entry || !entry->GetSSL().certificate || !window) {
     return;
   }
-  ShowCertificateViewer(contents, window, entry->GetSSL().certificate.get());
+  ShowCertificateViewer(contents, window, entry->GetSSL().certificate.get(),
+                        CertificateViewerEntrypoint::kPageInfo);
 }
 
 - (void)showCookiesDialog {

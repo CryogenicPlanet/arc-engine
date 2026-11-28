@@ -161,9 +161,10 @@ builds ArcMod (`--validation`, `--source <abs path>`).
   SDK floor, ≥80 GB disk, file-descriptor limit, gn gen. Then it retries known failures with incremental resume.
   - First full build: about 80 min of compiling at `-j14` with `nice 10`. Peak 35 GB RAM system-wide (about 5–10 GB
     from the build itself), no swap.
-- **SDK:** Chromium 156 targets SDK 26.5 (`mac_sdk_official_version`, build 25F70). This Mac has Xcode 26.0.1
-  (SDK 26.0). Only one Apple API is missing (`+[ASAuthorizationWebBrowserPublicKeyCredentialManager
-  isDeviceConfiguredForPasskeys]`), which `patches/0001-*` forward-declares; `patches/sdk-compat-min` lowers the floor.
+- **SDK:** Chromium 156 targets SDK 26.5 (`mac_sdk_official_version`, build 25F70); Chromium 158
+  targets SDK 27.0 (`mac_sdk_min = "15"`). This Mac has Xcode 26.0.1 (SDK 26.0). Only one Apple API
+  is missing (`+[ASAuthorizationWebBrowserPublicKeyCredentialManager isDeviceConfiguredForPasskeys]`),
+  which `patches/0001-*` forward-declares; `patches/sdk-compat-min` lowers the floor.
   - For the final optimized builds use Xcode 26.5 from developer.apple.com, side by side, via `switch-xcode.sh`
     (writes `xcode.env`, needs no system change). Don't use 27.x for Chromium 156.
   - Switching SDKs recompiles most of the tree.
@@ -171,7 +172,29 @@ builds ArcMod (`--validation`, `--source <abs path>`).
 - Official-style builds (ThinLTO + PGO, closer to how TBC built ArcCore) have a much heavier link. On
   48 GB, cap ThinLTO jobs.
 
-### 4.4 VM jobs
+### 4.4 Chromium version bump
+
+Tested on 156.0.8078.48 → 158.0.8127.89 (2026-11-28):
+
+1. Ensure `chromium/src` matches `patches/*.patch` (`arc/tools/locked.sh arc/tools/regen-patches.sh`
+   produces no diff), then reset `chromium/src` back to stock `HEAD` and remove the newly-added patch
+   files (`chrome/browser/arcmod/arcmod_hooks.h`, `content/public/browser/host_app_hooks.h`,
+   `third_party/blink/public/web/arc_renderer_policies.h`), keeping `chromium/src/arc` and `out/`.
+2. **Shallow fetch pitfall:** running `gclient sync --revision src@refs/tags/<ver> --no-history` on an
+   existing shallow `chromium/src` invokes `git fetch --no-tags -- origin` without `--depth=1` and stalls
+   trying to unshallow `src`. Fetch only the target tag at depth 1 first, then sync DEPS/hooks (now
+   handled by `./sync-chromium.sh <ver>`):
+   `git -C chromium/src fetch --depth=1 --no-tags origin refs/tags/<ver>:refs/tags/<ver>`
+   `git -C chromium/src checkout -f refs/tags/<ver>`
+   `(cd chromium && gclient sync --no-history -D -j 16)`
+3. Apply `patches/*.patch` (`git apply --reject` on any conflicting patch), resolve rejects, remove
+   `.rej` files, `git add -N` the new files from `patches/MANIFEST`, and run
+   `arc/tools/locked.sh arc/tools/regen-patches.sh`.
+4. Run `gn gen out/Release` (drop obsolete GN args such as `enable_nacl` in M158+), build
+   `autoninja -C out/Release -j 14 -k 20 chrome`, fix any Chromium API renames in `arc/`, then package
+   and verify with `ARC_ENGINE_OUT=out/Release ./package-engine.sh`, scenario runs, and `./package-release.sh <tag>`.
+
+### 4.5 VM jobs
 
 - Pattern (also in the `exe-dev` skill): `mkdir -p ~/work/logs` first, then `(nohup script > log 2>&1 < /dev/null &)`.
   Timestamped `~/work/STATUS` lines ending in `DONE`/`FAILED`. A backgrounded until-loop on the Mac reads only

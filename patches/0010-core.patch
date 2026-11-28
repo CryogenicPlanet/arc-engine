@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
-index 360d1abf0b..8ddc0d2826 100644
+index cb68c459f3..ce3dd04860 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
 @@ -6,6 +6,7 @@
@@ -10,7 +10,7 @@ index 360d1abf0b..8ddc0d2826 100644
  #include "base/timer/elapsed_timer.h"
  #include "content/public/browser/file_select_listener.h"
  #include "content/public/browser/web_contents_delegate.h"
-@@ -267,6 +268,9 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+@@ -254,6 +255,9 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
        content::RenderFrameHost* render_frame_host) override;
  
   private:
@@ -20,7 +20,7 @@ index 360d1abf0b..8ddc0d2826 100644
    const base::ElapsedTimer creation_timer_;
  
    const raw_ref<ExclusiveAccessManager> exclusive_access_manager_;
-@@ -278,6 +282,7 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+@@ -265,6 +269,7 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
    const raw_ref<BrowserUiController> browser_ui_controller_;
    const raw_ref<BrowserWindowInterface> browser_;
    ui::ScopedUnownedUserData<BrowserWebContentsDelegate> scoped_data_holder_;
@@ -29,7 +29,7 @@ index 360d1abf0b..8ddc0d2826 100644
  
  #endif  // CHROME_BROWSER_UI_BROWSER_WEB_CONTENTS_DELEGATE_BROWSER_WEB_CONTENTS_DELEGATE_H_
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
-index fb499c2360..e7d4749388 100644
+index 9cefffb0e2..deaa75423c 100644
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
 @@ -6,6 +6,7 @@
@@ -40,7 +40,7 @@ index fb499c2360..e7d4749388 100644
  #include "base/functional/bind.h"
  #include "base/location.h"
  #include "base/task/single_thread_task_runner.h"
-@@ -628,6 +629,13 @@ void UnloadController::OnTabStripModelChanged(
+@@ -644,6 +645,13 @@ void UnloadController::OnTabStripModelChanged(
  }
  
  void UnloadController::TabStripEmpty() {
@@ -110,7 +110,7 @@ index 4ab8a9cf16..8df4b4f10e 100644
      state_ = HasOwnCompositor;
    }
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index f99512647a..797168fa77 100644
+index 85ec17b1f4..7fb9b89fee 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
 @@ -4,6 +4,9 @@
@@ -174,7 +174,7 @@ index f99512647a..797168fa77 100644
  
    // Headless mode forces focus change propagation inside Focus(), since there
    // is no NSWindow to deliver the normal focus change notifications. As a
-@@ -1205,11 +1241,20 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -1215,11 +1251,21 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
    }
    // TODO(crbug.com/40743791): Resolve potential differences between display
    // info caches in RenderWidgetHostViewMac and BrowserCompositorMac.
@@ -182,21 +182,22 @@ index f99512647a..797168fa77 100644
    RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
        host()->GetWeakPtr(),
        browser_compositor_->GetDelegatedFrameHost()->GetWeakPtr(), popup_host,
-       popup_frame_host, src_subrect, dst_size, GetDeviceScaleFactor(), timeout,
-       std::move(callback));
+       popup_frame_host, src_subrect, dst_size, GetDeviceScaleFactor(),
+       is_copy_request_secure, timeout, std::move(callback));
 +  if (weak_this && weak_this->host() &&
 +      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
 +    auto host_copy_callback = GetHostSurfaceCopyCallback();
-+    auto* contents = WebContentsImpl::FromRenderWidgetHostImpl(weak_this->host());
++    auto* contents =
++        WebContentsImpl::FromRenderWidgetHostImpl(weak_this->host());
 +    if (host_copy_callback && contents) {
 +      host_copy_callback.Run(contents, weak_this->host());
 +    }
 +  }
  }
  
- 
+ ui::FilteredGestureProvider*
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index f038e08ea0..6776dd846e 100644
+index a2638c29d4..02e11538bd 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -4,6 +4,8 @@
@@ -208,7 +209,7 @@ index f038e08ea0..6776dd846e 100644
  #include <stddef.h>
  
  #include <algorithm>
-@@ -289,6 +291,44 @@
+@@ -286,6 +288,44 @@
  
  namespace content {
  
@@ -253,7 +254,7 @@ index f038e08ea0..6776dd846e 100644
  namespace {
  
  // These values are persisted to logs. Entries should not be renumbered and
-@@ -1615,6 +1655,14 @@ WebContentsImpl::~WebContentsImpl() {
+@@ -1614,6 +1654,14 @@ WebContentsImpl::~WebContentsImpl() {
  
    observers_.NotifyObservers(&WebContentsObserver::WebContentsDestroyed);
  
@@ -268,7 +269,7 @@ index f038e08ea0..6776dd846e 100644
  #if BUILDFLAG(IS_ANDROID)
    // Destroy the WebContentsAndroid here, so that its observers still can access
    // `this`.
-@@ -3077,6 +3125,21 @@ void WebContentsImpl::NotifyNavigationStateChanged(
+@@ -3078,6 +3126,21 @@ void WebContentsImpl::NotifyNavigationStateChanged(
      media_web_contents_observer_->MaybeUpdateAudibleState();
    }
  
@@ -312,7 +313,7 @@ index f038e08ea0..6776dd846e 100644
  }
  
  void WebContentsImpl::Close() {
-@@ -11029,9 +11104,21 @@ void WebContentsImpl::UpdateTargetURL(RenderFrameHostImpl* render_frame_host,
+@@ -11032,9 +11107,21 @@ void WebContentsImpl::UpdateTargetURL(RenderFrameHostImpl* render_frame_host,
    frame_that_set_last_target_url_ =
        url.is_valid() ? render_frame_host : nullptr;
  

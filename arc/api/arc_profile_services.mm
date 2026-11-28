@@ -294,7 +294,7 @@ ARC_EXPORT @interface ArcSiteSettingInfo : NSObject
   if (!service) { dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); }); return; }
   favicon_base::IconTypeSet nativeTypes;
   for (int i = 1; i <= 4; ++i) if ((types & (1 << (i - 1))) != 0)
-    nativeTypes.insert(static_cast<favicon_base::IconType>(i));
+    nativeTypes.Put(static_cast<favicon_base::IconType>(i));
   service->GetRawFaviconForPageURL(ArcGURL(url), nativeTypes, static_cast<int>(size), fallback,
       base::BindOnce(^(const favicon_base::FaviconRawBitmapResult& result) {
         if (!result.is_valid()) { completion(nil); return; }

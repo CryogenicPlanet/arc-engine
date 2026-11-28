@@ -708,7 +708,8 @@ ExtensionInfo MakeExtensionInfo(Profile* profile, const extensions::Extension& e
   base::ListValue arguments;
   arguments.Append(command);
   auto event = std::make_unique<extensions::Event>(extensions::events::COMMANDS_ON_COMMAND,
-      "commands.onCommand", std::move(arguments), _profile.get());
+      "commands.onCommand",
+      base::MakeRefCounted<extensions::EventArgs>(std::move(arguments)), _profile.get());
   event->user_gesture = extensions::EventRouter::UserGestureState::kEnabled;
   if (auto* router = extensions::EventRouter::Get(_profile.get()))
     router->DispatchEventToExtension(identifier, std::move(event));

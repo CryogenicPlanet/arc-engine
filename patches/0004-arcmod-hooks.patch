@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..ac0606fcee
+index 0000000000..3e031fe9e5
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,255 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -21,7 +21,6 @@ index 0000000000..ac0606fcee
 +#include "base/functional/callback_helpers.h"
 +#include "base/no_destructor.h"
 +#include "base/memory/weak_ptr.h"
-+#include "chrome/browser/ui/tab_helpers.h"
 +#include "net/base/auth.h"
 +
 +class LoginHandler;
@@ -227,15 +226,6 @@ index 0000000000..ac0606fcee
 +  return *hook;
 +}
 +
-+// Gives ArcCore's standalone web contents (created by Arc's app outside a browser tab strip) Chrome's full
-+// set of tab helpers, as tab strip adoption does.
-+class HostedTabHelpers {
-+ public:
-+  static void Attach(content::WebContents* web_contents) {
-+    TabHelpers::AttachTabHelpers(web_contents);
-+  }
-+};
-+
 +// Host-only interception BEFORE CanCloseContents mutates unload state. The
 +// callback either consumes/cancels the exact source or runs |continue_close|.
 +// Continuation owns only WeakPtrs to THIS delegate and THIS source; it resumes
@@ -270,7 +260,7 @@ index 0000000000..ac0606fcee
 +
 +#endif  // CHROME_BROWSER_ARCMOD_ARCMOD_HOOKS_H_
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 2e0f287290..4e23c27df8 100644
+index 565bd580ba..611fb88c0a 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,8 @@
@@ -282,7 +272,7 @@ index 2e0f287290..4e23c27df8 100644
  #include <algorithm>
  #include <iterator>
  #include <map>
-@@ -2926,6 +2928,12 @@ void MaybeAppendBlinkSettingsSwitchForFieldTrial(
+@@ -3096,6 +3098,12 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
  void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
      base::CommandLine* command_line,
      int child_process_id) {
@@ -295,7 +285,7 @@ index 2e0f287290..4e23c27df8 100644
    crash_keys::AppendStringAnnotationsCommandLineSwitch(command_line);
  #if BUILDFLAG(IS_MAC)
    std::unique_ptr<metrics::ClientInfo> client_info =
-@@ -5667,6 +5675,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5783,6 +5791,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -306,7 +296,7 @@ index 2e0f287290..4e23c27df8 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7475,6 +7487,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7629,6 +7641,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {
@@ -320,7 +310,7 @@ index 2e0f287290..4e23c27df8 100644
  }
  
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
-index 7613579e79..6fe4748d98 100644
+index cf994792b4..bd8815e0a9 100644
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
 @@ -4,6 +4,8 @@
@@ -332,7 +322,7 @@ index 7613579e79..6fe4748d98 100644
  #include <algorithm>
  #include <memory>
  #include <set>
-@@ -1040,6 +1042,14 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+@@ -1043,6 +1045,14 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
      return;
    }
  
@@ -348,7 +338,7 @@ index 7613579e79..6fe4748d98 100644
    if (!owned_main_web_contents_ || launched_activity_) {
      return;
 diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
-index 0cfc34d1e0..d40675ad6e 100644
+index ef34eed137..05f2931f24 100644
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -4,6 +4,8 @@
@@ -360,9 +350,9 @@ index 0cfc34d1e0..d40675ad6e 100644
  #include <algorithm>
  #include <memory>
  #include <optional>
-@@ -1539,6 +1541,28 @@ void ChromeDownloadManagerDelegate::NotifyExtensions(
-   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-   DCHECK(!download->IsTransient());
+@@ -1608,6 +1610,28 @@ void ChromeDownloadManagerDelegate::NotifyExtensions(
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+   CHECK(!download->IsTransient(), base::NotFatalUntil::M161);
  
 +  // ArcMod: Arc's app chooses the filename when Arc's app hosts the engine.
 +  if (const auto& hook = arcmod::GetDownloadFilenameHook(); !hook.is_null()) {
@@ -390,7 +380,7 @@ index 0cfc34d1e0..d40675ad6e 100644
    extensions::ExtensionDownloadsEventRouter* router =
        DownloadCoreServiceFactory::GetForBrowserContext(profile_)
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index 2a631eb9fc..1cff1bf51d 100644
+index de78a212cd..1c1c36915c 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -4,6 +4,8 @@
@@ -399,10 +389,10 @@ index 2a631eb9fc..1cff1bf51d 100644
  
 +#include "chrome/browser/arcmod/arcmod_hooks.h"
 +
+ #include "base/memory/weak_ptr.h"
  #include "base/metrics/histogram_functions.h"
  #include "base/metrics/histogram_macros.h"
- #include "base/notimplemented.h"
-@@ -2021,7 +2023,14 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+@@ -739,7 +741,14 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
      return false;
    }
  
@@ -419,7 +409,7 @@ index 2a631eb9fc..1cff1bf51d 100644
      if (query_info_.group_id.value() == -1) {
        if (group.has_value()) {
 diff --git a/chrome/browser/extensions/extension_install_prompt.cc b/chrome/browser/extensions/extension_install_prompt.cc
-index b07aaf556e..3ac8b57f64 100644
+index cc38a6456a..f2e1221fc1 100644
 --- a/chrome/browser/extensions/extension_install_prompt.cc
 +++ b/chrome/browser/extensions/extension_install_prompt.cc
 @@ -4,6 +4,9 @@
@@ -434,8 +424,8 @@ index b07aaf556e..3ac8b57f64 100644
  
 @@ -206,6 +209,21 @@ void ExtensionInstallPrompt::ConfirmPermissions(
      std::unique_ptr<const PermissionSet> custom_permissions) {
-   DCHECK(prompt_);
-   DCHECK(custom_permissions);
+   CHECK(prompt_, base::NotFatalUntil::M161);
+   CHECK(custom_permissions, base::NotFatalUntil::M161);
 +  // ArcMod: Arc's app asks the user.
 +  if (const auto& hook = arcmod::GetExtensionPermissionsHook(); !hook.is_null()) {
 +    auto [first, second] = base::SplitOnceCallback(std::move(done_callback));
@@ -455,7 +445,7 @@ index b07aaf556e..3ac8b57f64 100644
               std::move(custom_permissions), GetDefaultShowDialogCallback());
  }
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index dd919b9675..06cbb27e3d 100644
+index aeb80f6bc0..638909140c 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
 @@ -4,6 +4,8 @@
@@ -480,7 +470,7 @@ index dd919b9675..06cbb27e3d 100644
    if (tab_interface) {
      std::optional<split_tabs::SplitTabId> split = tab_interface->GetSplit();
 diff --git a/chrome/browser/permissions/chrome_permissions_client.cc b/chrome/browser/permissions/chrome_permissions_client.cc
-index 18110dccfe..c19244a5e6 100644
+index 9de4601bbc..1551ac2439 100644
 --- a/chrome/browser/permissions/chrome_permissions_client.cc
 +++ b/chrome/browser/permissions/chrome_permissions_client.cc
 @@ -4,6 +4,8 @@
@@ -492,7 +482,7 @@ index 18110dccfe..c19244a5e6 100644
  #include <algorithm>
  #include <optional>
  #include <vector>
-@@ -1060,6 +1062,12 @@ std::unique_ptr<permissions::PermissionPrompt>
+@@ -1039,6 +1041,12 @@ std::unique_ptr<permissions::PermissionPrompt>
  ChromePermissionsClient::CreatePrompt(
      content::WebContents* web_contents,
      permissions::PermissionPrompt::Delegate* delegate) {
@@ -506,7 +496,7 @@ index 18110dccfe..c19244a5e6 100644
  }
  
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
-index 5220b34d64..a0be238448 100644
+index 788eb880cd..2819539480 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
 +++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
 @@ -4,6 +4,8 @@
@@ -518,7 +508,7 @@ index 5220b34d64..a0be238448 100644
  #include <utility>
  
  #include "base/check.h"
-@@ -857,6 +859,23 @@ void ChromeAutofillClient::ConfirmSaveAddressProfile(
+@@ -864,6 +866,23 @@ void ChromeAutofillClient::ConfirmSaveAddressProfile(
            : SaveUpdateAddressProfilePromptMode::kSaveNewProfile,
        std::move(callback));
  #else
@@ -543,10 +533,10 @@ index 5220b34d64..a0be238448 100644
        web_contents(), profile, original_profile, save_address_bubble_type,
        !GetPersonalDataManager().address_data_manager().GetProfiles().empty(),
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index 3bc40bcc91..7a059fe239 100644
+index 3c3aaff4f9..a8a953b62e 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-@@ -4,7 +4,11 @@
+@@ -4,8 +4,12 @@
  
  #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
  
@@ -554,11 +544,12 @@ index 3bc40bcc91..7a059fe239 100644
 +
  #include "base/check_deref.h"
 +#include "base/command_line.h"
+ #include "base/feature_list.h"
 +#include "base/functional/bind.h"
  #include "base/metrics/histogram_macros.h"
  #include "base/notimplemented.h"
  #include "base/trace_event/trace_event.h"
-@@ -743,6 +747,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -792,6 +796,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
  
  void BrowserWebContentsDelegate::ActivateContents(
      content::WebContents* contents) {
@@ -571,7 +562,7 @@ index 3bc40bcc91..7a059fe239 100644
    // A WebContents can ask to activate after it's been removed from the
    // TabStripModel. See https://crbug.com/40679349
    int index = browser_->GetTabStripModel()->GetIndexOfWebContents(contents);
-@@ -768,6 +778,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
+@@ -817,6 +827,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
  }
  
  void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
@@ -599,10 +590,10 @@ index 3bc40bcc91..7a059fe239 100644
 +
 +void BrowserWebContentsDelegate::CloseContentsWithoutHostHook(
 +    content::WebContents* source) {
-   if (unload_controller_->CanCloseContents(source)) {
-     chrome::CloseWebContents(&browser_.get(), source, true);
-   }
-@@ -870,6 +904,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
+   unload_controller_->CloseContents(source);
+ }
+ 
+@@ -917,6 +951,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
      content::WebContents* web_contents,
      bool proceed,
      bool* proceed_to_fire_unload) {
@@ -631,7 +622,7 @@ index 3bc40bcc91..7a059fe239 100644
    unload_controller_->BeforeUnloadFired(web_contents, proceed,
                                          proceed_to_fire_unload);
  }
-@@ -1113,6 +1169,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
+@@ -1160,6 +1216,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
  content::JavaScriptDialogManager*
  BrowserWebContentsDelegate::GetJavaScriptDialogManager(
      content::WebContents* source) {
@@ -671,7 +662,7 @@ index 10829d1e59..9e8278d167 100644
        source_web_contents_->GetNativeView());
  
 diff --git a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
-index 0d2c0bbb5b..19378b09d7 100644
+index 49ed2025c4..4713092136 100644
 --- a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
 +++ b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
 @@ -4,6 +4,8 @@
@@ -683,7 +674,7 @@ index 0d2c0bbb5b..19378b09d7 100644
  #include <algorithm>
  #include <optional>
  #include <string>
-@@ -251,6 +253,10 @@ void ManagePasswordsUIController::OnPasswordSubmitted(
+@@ -281,6 +283,10 @@ void ManagePasswordsUIController::OnPasswordSubmitted(
            feature_engagement::kIPHPasswordsSaveRecoveryPromoFeature);
      }
    }
@@ -694,7 +685,7 @@ index 0d2c0bbb5b..19378b09d7 100644
  }
  
  void ManagePasswordsUIController::OnUpdatePasswordSubmitted(
-@@ -268,6 +274,9 @@ void ManagePasswordsUIController::OnUpdatePasswordSubmitted(
+@@ -298,6 +304,9 @@ void ManagePasswordsUIController::OnUpdatePasswordSubmitted(
  
    bubble_status_ = BubbleStatus::SHOULD_POP_UP;
    UpdateBubbleAndIconVisibility();
@@ -704,33 +695,8 @@ index 0d2c0bbb5b..19378b09d7 100644
  }
  
  void ManagePasswordsUIController::OnShowManualFallbackForSaving(
-diff --git a/chrome/browser/ui/tab_helpers.h b/chrome/browser/ui/tab_helpers.h
-index c6e05eb620..da0b91d382 100644
---- a/chrome/browser/ui/tab_helpers.h
-+++ b/chrome/browser/ui/tab_helpers.h
-@@ -52,6 +52,10 @@ class TabModel;
- // See
- // https://chromium.googlesource.com/chromium/src/+/main/docs/chrome_browser_design_principles.md
- 
-+namespace arcmod {
-+class HostedTabHelpers;
-+}  // namespace arcmod
-+
- class TabHelpers {
-  private:
- #if BUILDFLAG(IS_ANDROID)
-@@ -79,6 +83,9 @@ class TabHelpers {
-   // Link Preview shows a preview of a page, then promote it as a new tab.
-   friend class PreviewTab;
- 
-+  // ArcMod: web contents Arc's app creates outside a tab strip (chrome/browser/arcmod/arcmod_hooks.h).
-+  friend class arcmod::HostedTabHelpers;
-+
-   // FYI: Do NOT add any more friends here. The functions above are the ONLY
-   // ones that need to call AttachTabHelpers; if you think you do, re-read the
-   // design document linked above, especially the section "Reusing tab helpers".
 diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
-index 14a99f40f3..32adb530de 100644
+index f3becfac76..7791e5389e 100644
 --- a/chrome/browser/ui/views/login_handler_views.cc
 +++ b/chrome/browser/ui/views/login_handler_views.cc
 @@ -9,6 +9,7 @@

@@ -103,7 +103,7 @@ favicon_base::IconTypeSet IconTypesFromMask(NSInteger mask) {
   favicon_base::IconTypeSet types;
   for (int i = 1; i <= 5; ++i) {
     if (mask & (1 << (i - 1))) {
-      types.insert(static_cast<favicon_base::IconType>(i));
+      types.Put(static_cast<favicon_base::IconType>(i));
     }
   }
   return types;

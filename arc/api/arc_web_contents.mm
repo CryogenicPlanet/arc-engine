@@ -18,9 +18,21 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+#include "chrome/browser/favicon/favicon_utils.h"
+#include "chrome/browser/history/history_tab_helper.h"
+#include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/sessions/session_tab_helper_factory.h"
+#include "chrome/browser/translate/chrome_translate_client.h"
+#include "chrome/browser/ui/autofill/autofill_client_provider.h"
+#include "chrome/browser/ui/autofill/autofill_client_provider_factory.h"
 #include "chrome/browser/ui/tab_contents/core_tab_helper.h"
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
+#include "components/content_settings/browser/page_specific_content_settings.h"
+#include "components/find_in_page/find_tab_helper.h"
+#include "components/infobars/content/content_infobar_manager.h"
+#include "components/permissions/permission_request_manager.h"
 #include "arc/common/ad_block_browser.h"
 #import <objc/message.h>
 #include "content/public/browser/render_frame_host.h"
@@ -60,6 +72,39 @@ ARC_EXPORT @interface ArcWebContentsConfiguration : NSObject
 @end
 
 namespace {
+// Chromium 158 retired TabHelpers::AttachTabHelpers in favor of TabFeatures::Init (run on tab-strip
+// adoption). Attach the idempotent WebContentsUserData helpers up front for standalone WebContents
+// created before tab-strip insertion (or cloned).
+void AttachStandaloneTabHelpers(content::WebContents* contents) {
+  if (!contents) {
+    return;
+  }
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  CreateSessionServiceTabHelper(contents);
+  zoom::ZoomController::CreateForWebContents(contents);
+  infobars::ContentInfoBarManager::CreateForWebContents(contents);
+  if (profile) {
+    auto& autofill_provider =
+        autofill::AutofillClientProviderFactory::GetForProfile(profile);
+    autofill_provider.CreateClientForWebContents(contents);
+    if (!autofill_provider.uses_platform_autofill()) {
+      ChromePasswordManagerClient::CreateForWebContents(contents);
+    }
+  }
+  ChromeTranslateClient::CreateForWebContents(contents);
+  if (!content_settings::PageSpecificContentSettings::GetDelegateForWebContents(
+          contents)) {
+    content_settings::PageSpecificContentSettings::CreateForWebContents(
+        contents, std::make_unique<PageSpecificContentSettingsDelegate>(contents));
+  }
+  favicon::CreateContentFaviconDriverForWebContents(contents);
+  if (profile && !profile->IsOffTheRecord()) {
+    HistoryTabHelper::GetOrCreateForWebContents(contents);
+  }
+  permissions::PermissionRequestManager::CreateForWebContents(contents);
+  find_in_page::FindTabHelper::CreateForWebContents(contents);
+}
+
 struct CoreConfigurationSize {
   int width;
   int height;
@@ -626,7 +671,7 @@ uint64_t NextDiagnosticID() {
   content::WebContents::CreateParams params(profile);
   params.initially_hidden = config.initiallyHidden;
   auto contents = content::WebContents::Create(params);
-  arcmod::HostedTabHelpers::Attach(contents.get());
+  AttachStandaloneTabHelpers(contents.get());
   if (config.transparentBackground) {
     contents->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
   }
@@ -651,7 +696,7 @@ uint64_t NextDiagnosticID() {
     return nil;
   }
   std::unique_ptr<content::WebContents> copy = native->Clone();
-  arcmod::HostedTabHelpers::Attach(copy.get());
+  AttachStandaloneTabHelpers(copy.get());
   ArcWebContents* wrapper = [ArcWebContents wrapperForWebContents:copy.get()];
   wrapper->_ownedContents = std::move(copy);
   ArcContentsData::FromWebContents(wrapper->_ownedContents.get())->wrapper = nil;
