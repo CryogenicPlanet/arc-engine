@@ -1,5 +1,5 @@
 diff --git a/components/omnibox/browser/autocomplete_match.cc b/components/omnibox/browser/autocomplete_match.cc
-index 722130d9d0..940d5e465f 100644
+index 5922244bed..d54c806bfb 100644
 --- a/components/omnibox/browser/autocomplete_match.cc
 +++ b/components/omnibox/browser/autocomplete_match.cc
 @@ -11,6 +11,7 @@
@@ -10,7 +10,7 @@ index 722130d9d0..940d5e465f 100644
  #include "base/containers/fixed_flat_map.h"
  #include "base/feature_list.h"
  #include "base/hash/hash.h"
-@@ -1462,6 +1463,10 @@ void AutocompleteMatch::RecordAdditionalInfo(const std::string& property,
+@@ -1509,6 +1510,10 @@ void AutocompleteMatch::RecordAdditionalInfo(const std::string& property,
    RecordAdditionalInfo(
        property, base::StringPrintf("%d hours ago",
                                     (base::Time::Now() - value).InHours()));

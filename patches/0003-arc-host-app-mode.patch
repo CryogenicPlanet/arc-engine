@@ -146,7 +146,7 @@ index bf09ca8ff0..5fb5257eab 100644
  
    // If there was an invocation to NSApp prior to this method, then the NSApp
 diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
-index b269f1610a..712a1eb4d3 100644
+index 091cd3a0f3..5c91cf631c 100644
 --- a/chrome/browser/chrome_browser_main_mac.mm
 +++ b/chrome/browser/chrome_browser_main_mac.mm
 @@ -116,7 +116,8 @@
@@ -203,7 +203,7 @@ index f422e81db8..a135773626 100644
    // Verify if user is eligible for iOS promo, and attempt showing if they are.
    ios_promos_utils::VerifyIOSPromoEligibility(
 diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
-index 4e9be10d04..1fbc0908de 100644
+index e3026ddbf5..477ae0c886 100644
 --- a/chrome/browser/ui/browser.cc
 +++ b/chrome/browser/ui/browser.cc
 @@ -304,7 +304,10 @@ Browser::Browser(BrowserWindowCreateParams params)
@@ -218,7 +218,7 @@ index 4e9be10d04..1fbc0908de 100644
      CHECK_IS_TEST() << "BrowserWindowCreateParams::window is a test-only param";
    }
    window_ =
-@@ -613,6 +616,16 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+@@ -614,6 +617,16 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
  }
  
  void Browser::TabStripEmpty() {
@@ -236,10 +236,10 @@ index 4e9be10d04..1fbc0908de 100644
    // window's native widget. Destroying it mid-gesture would strand the drag, so
    // let TabDragController take ownership of closing this browser once the drag
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 764e295293..3b046d993e 100644
+index 0dabb77645..c16ba745fb 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -1196,8 +1196,13 @@ BrowserWindow* BrowserWindow::FindBrowserWindowWithWebContents(
+@@ -1198,8 +1198,13 @@ BrowserWindow* BrowserWindow::FindBrowserWindowWithWebContents(
      return BrowserView::GetBrowserViewForNativeWindow(
          widget->GetNativeWindow());
    }
@@ -255,7 +255,7 @@ index 764e295293..3b046d993e 100644
  }
  
 diff --git a/content/app/content_main.cc b/content/app/content_main.cc
-index 0fd60fa820..3dd27e1c71 100644
+index 53ad968895..14b4d574fc 100644
 --- a/content/app/content_main.cc
 +++ b/content/app/content_main.cc
 @@ -186,14 +186,14 @@ ContentMainParams& ContentMainParams::operator=(ContentMainParams&&) = default;
@@ -279,7 +279,7 @@ index 0fd60fa820..3dd27e1c71 100644
  
    // A flag to indicate whether Main() has been called before. On Android, we
    // may re-run Main() without restarting the browser process. This flag
-@@ -284,7 +284,7 @@ NO_STACK_PROTECTOR int RunContentProcess(
+@@ -272,7 +272,7 @@ NO_STACK_PROTECTOR int RunContentProcess(
      // is not safe. Each main loop should create and destroy its own pool; it
      // should not be flushing the pool at the base of the autorelease pool
      // stack.
@@ -288,7 +288,7 @@ index 0fd60fa820..3dd27e1c71 100644
      InitializeMac();
  #endif
  
-@@ -331,6 +331,34 @@ NO_STACK_PROTECTOR int RunContentProcess(
+@@ -321,6 +321,34 @@ NO_STACK_PROTECTOR int RunContentProcess(
  
      static base::NoDestructor<TracingEnabledStateObserver> tracing_observer;
    }

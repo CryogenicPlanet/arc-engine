@@ -40,7 +40,7 @@ index 928a683007..ac4d58d145 100644
  }
  
 diff --git a/chrome/common/chrome_content_client.cc b/chrome/common/chrome_content_client.cc
-index 601ff3ce61..f0c034a5d1 100644
+index c845ef3303..ae8b5598c2 100644
 --- a/chrome/common/chrome_content_client.cc
 +++ b/chrome/common/chrome_content_client.cc
 @@ -12,6 +12,7 @@
@@ -78,7 +78,7 @@ index 601ff3ce61..f0c034a5d1 100644
    active_url.Set(url.possibly_invalid_spec());
  
 diff --git a/components/bookmarks/browser/bookmark_model.cc b/components/bookmarks/browser/bookmark_model.cc
-index 3dc2181e28..6f0d24f66a 100644
+index e1e25ba222..bc4125cf8f 100644
 --- a/components/bookmarks/browser/bookmark_model.cc
 +++ b/components/bookmarks/browser/bookmark_model.cc
 @@ -11,6 +11,7 @@
@@ -210,10 +210,10 @@ index 6e791d2ecf..3459251a3a 100644
    const PermanentNodeSelection permanent_node_selection_;
  
 diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
-index 794aa619d6..c099d43fa2 100644
+index 02ab7db79e..48b6c0a905 100644
 --- a/components/history/core/browser/history_backend.h
 +++ b/components/history/core/browser/history_backend.h
-@@ -260,6 +260,9 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
+@@ -255,6 +255,9 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
    // actually be deleted.
    void Closing();
  
@@ -224,10 +224,10 @@ index 794aa619d6..c099d43fa2 100644
    // Persists any in-flight state, without actually shutting down the history
    // system. This is intended for use when the application is backgrounded.
 diff --git a/components/history/core/browser/history_service.cc b/components/history/core/browser/history_service.cc
-index ba5b140371..9ff12273eb 100644
+index 24acbc3e64..89318d0b75 100644
 --- a/components/history/core/browser/history_service.cc
 +++ b/components/history/core/browser/history_service.cc
-@@ -572,6 +572,17 @@ void HistoryService::ScheduleDBTaskForUI(
+@@ -573,6 +573,17 @@ void HistoryService::ScheduleDBTaskForUI(
                                std::move(callback)));
  }
  
@@ -246,7 +246,7 @@ index ba5b140371..9ff12273eb 100644
    GetBackendTaskRunner()->PostTaskAndReply(FROM_HERE, base::DoNothing(),
                                             std::move(flushed));
 diff --git a/components/history/core/browser/history_service.h b/components/history/core/browser/history_service.h
-index b15782be0a..3b4a856bdc 100644
+index 127fcf3bc7..2636e5bb25 100644
 --- a/components/history/core/browser/history_service.h
 +++ b/components/history/core/browser/history_service.h
 @@ -798,6 +798,10 @@ class HistoryService : public KeyedService,
@@ -278,10 +278,10 @@ index 212b930952..b8366f4ead 100644
  
  // These values are persisted to logs. Entries should not be renumbered and
 diff --git a/components/password_manager/core/browser/import/password_importer.cc b/components/password_manager/core/browser/import/password_importer.cc
-index c75c97a0a2..1162f9fadf 100644
+index f4c48ca758..0ec27c9e62 100644
 --- a/components/password_manager/core/browser/import/password_importer.cc
 +++ b/components/password_manager/core/browser/import/password_importer.cc
-@@ -27,6 +27,7 @@
+@@ -26,6 +26,7 @@
  #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
  #include "components/password_manager/core/common/password_manager_constants.h"
  #include "components/password_manager/services/csv_password/csv_password_parser_service.h"
@@ -289,7 +289,7 @@ index c75c97a0a2..1162f9fadf 100644
  
  namespace password_manager {
  
-@@ -438,11 +439,15 @@ void PasswordImporter::ParseCSVPasswordsInSandbox(
+@@ -437,11 +438,15 @@ void PasswordImporter::ParseCSVPasswordsInSandbox(
      base::expected<std::string, ImportResults::Status> result) {
    // Currently, CSV is the only supported format.
    if (result.has_value()) {
@@ -309,10 +309,10 @@ index c75c97a0a2..1162f9fadf 100644
      ImportResults results;
      results.status = result.error();
 diff --git a/components/variations/variations_crash_keys.cc b/components/variations/variations_crash_keys.cc
-index 986becda98..b4a5e8c052 100644
+index 5cc0881db1..4abb250a9a 100644
 --- a/components/variations/variations_crash_keys.cc
 +++ b/components/variations/variations_crash_keys.cc
-@@ -358,22 +358,35 @@ void VariationsCrashKeys::UpdateCrashKeys() {
+@@ -361,22 +361,35 @@ void VariationsCrashKeys::UpdateCrashKeys() {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
  
    ExperimentListInfo info = GetExperimentListInfo();
@@ -355,10 +355,10 @@ index 986becda98..b4a5e8c052 100644
    // If we're in the child process, set the variations seed version from the
    // command line, which is passed from the browser process. In the browser
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index ecdd16654a..c76ab73191 100644
+index d19a504aa6..68dac11319 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -721,19 +721,37 @@ blink::mojom::NavigationType ConvertToCrossDocumentType(
+@@ -724,19 +724,37 @@ blink::mojom::NavigationType ConvertToCrossDocumentType(
    }
  }
  

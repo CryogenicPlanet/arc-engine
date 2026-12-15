@@ -18,7 +18,7 @@
 #include "chrome/browser/certificate_viewer.h"
 #include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
-#include "chrome/browser/ui/tab_dialogs.h"
+#include "chrome/browser/ui/views/site_data/page_specific_site_data_dialog_controller.h"
 #include "chrome/browser/ui/tab_sharing/tab_sharing_infobar_delegate.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar.h"
@@ -329,8 +329,9 @@ translate::TranslateManager* TranslateManagerFor(content::WebContents* contents)
 
 - (void)showCookiesDialog {
   content::WebContents* contents = [self webContents];
-  if (TabDialogs* dialogs = contents ? TabDialogs::FromWebContents(contents) : nullptr) {
-    dialogs->ShowCollectedCookies();
+  // Chromium 159 removed TabDialogs::ShowCollectedCookies; this is the dialog it opened.
+  if (contents) {
+    PageSpecificSiteDataDialogController::CreateAndShowForWebContents(contents);
   }
 }
 

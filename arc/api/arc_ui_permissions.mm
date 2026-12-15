@@ -103,7 +103,7 @@ NSInteger RequestType(permissions::RequestType type) {
     case T::kCameraStream: return 2;
     case T::kCapturedSurfaceControl: return 3;
     case T::kClipboard: return 4;
-    case T::kTopLevelStorageAccess: return 5;
+    // 5 was kTopLevelStorageAccess, which Chromium 159 removed.
     case T::kDiskQuota: return 6;
     case T::kFileSystemAccess: return 7;
     case T::kLocalFonts: return 8;

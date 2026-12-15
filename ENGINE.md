@@ -93,7 +93,7 @@ All releases are at `https://releases.arc.net/release/Arc-<ver>-<build>.zip`. Ve
 ## 3. Where everything lives
 
 **This repo** (github.com/CryogenicPlanet/arc-engine, checked out at `~/general/arc-engine`; heavy dirs are untracked):
-- `chromium/src`: Google's Chromium 156.0.8078.48 (31 GB, no history, hooks run) with `patches/` applied.
+- `chromium/src`: Google's Chromium at the version `sync-chromium.sh` pins (31 GB, no history, hooks run) with `patches/` applied.
 - `chromium/src/out/Base/Chromium.app`: stock release build, unstripped. `Chromium Framework.framework` is
   613 MB with 1,373,940 named functions.
 - `depot_tools/`, `logs/`, `STATUS`.
@@ -162,7 +162,7 @@ builds ArcMod (`--validation`, `--source <abs path>`).
   - First full build: about 80 min of compiling at `-j14` with `nice 10`. Peak 35 GB RAM system-wide (about 5–10 GB
     from the build itself), no swap.
 - **SDK:** Chromium 156 targets SDK 26.5 (`mac_sdk_official_version`, build 25F70); Chromium 158
-  targets SDK 27.0 (`mac_sdk_min = "15"`). This Mac has Xcode 26.0.1 (SDK 26.0). Only one Apple API
+  and 159 target SDK 27.0 (`mac_sdk_min = "15"`). This Mac has Xcode 26.0.1 (SDK 26.0). Only one Apple API
   is missing (`+[ASAuthorizationWebBrowserPublicKeyCredentialManager isDeviceConfiguredForPasskeys]`),
   which `patches/0001-*` forward-declares; `patches/sdk-compat-min` lowers the floor.
   - For the final optimized builds use Xcode 26.5 from developer.apple.com, side by side, via `switch-xcode.sh`
@@ -174,7 +174,7 @@ builds ArcMod (`--validation`, `--source <abs path>`).
 
 ### 4.4 Chromium version bump
 
-Tested on 156.0.8078.48 → 158.0.8127.89 (2026-11-28):
+Tested on 156.0.8078.48 → 158.0.8127.89 (2026-11-28) and 158 → 159.0.8154.59 (2026-12-14):
 
 1. Ensure `chromium/src` matches `patches/*.patch` (`arc/tools/locked.sh arc/tools/regen-patches.sh`
    produces no diff), then reset `chromium/src` back to stock `HEAD` and remove the newly-added patch
@@ -189,7 +189,15 @@ Tested on 156.0.8078.48 → 158.0.8127.89 (2026-11-28):
    `(cd chromium && gclient sync --no-history -D -j 16)`
 3. Apply `patches/*.patch` (`git apply --reject` on any conflicting patch), resolve rejects, remove
    `.rej` files, `git add -N` the new files from `patches/MANIFEST`, and run
-   `arc/tools/locked.sh arc/tools/regen-patches.sh`.
+   `arc/tools/locked.sh arc/tools/regen-patches.sh`. In zsh, write `${VER}:refs/...`, not `$VER:refs/...`
+   (`:r` is a zsh modifier). The DEPS hooks leave an untracked `buildtools/reclient_cfgs/reproxy.cfg`
+   that `regen-patches.sh` would flag; list it in `chromium/src/.git/info/exclude`. M159 moved
+   `WindowOpenDisposition` to `ui::mojom::` and made `NativeWidgetMac`'s parent check a
+   `CHECK(..., NotFatalUntil::M163)`, so `0006`'s host-app exemption must stay.
+   M159 also removed `TabDialogs::ShowCollectedCookies` (call
+   `PageSpecificSiteDataDialogController::CreateAndShowForWebContents`) and
+   `permissions::RequestType::kTopLevelStorageAccess`, and refuses `DECLARE_USER_DATA` on a class whose base
+   declares it too (`BrowserExtensions` now registers a separate `BrowserExtensionsHandle`).
 4. Run `gn gen out/Release` (drop obsolete GN args such as `enable_nacl` in M158+), build
    `autoninja -C out/Release -j 14 -k 20 chrome`, fix any Chromium API renames in `arc/`, then package
    and verify with `ARC_ENGINE_OUT=out/Release ./package-engine.sh`, scenario runs, and `./package-release.sh <tag>`.

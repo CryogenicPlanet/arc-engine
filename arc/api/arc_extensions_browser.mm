@@ -14,6 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/command_line.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -67,6 +68,20 @@
 namespace arc {
 namespace {
 class BrowserExtensions;
+
+// Finds a browser's BrowserExtensions from its unowned user data. BrowserExtensions can't declare its own
+// user data key: its base ExtensionsContainer already does, and Chromium 159 forbids a key on both a class and
+// its descendant. So this handle carries the typed key and points back at its owner.
+class BrowserExtensionsHandle {
+ public:
+  DECLARE_USER_DATA(BrowserExtensionsHandle);
+  BrowserExtensionsHandle(ui::UnownedUserDataHost& host, BrowserExtensions& owner)
+      : owner_(owner), scoped_data_(host, *this) {}
+  BrowserExtensions& owner() { return *owner_; }
+ private:
+  raw_ref<BrowserExtensions> owner_;
+  ui::ScopedUnownedUserData<BrowserExtensionsHandle> scoped_data_;
+};
 
 // The host remains the WebContentsDelegate. This view only supplies Arc's native
 // view and size notifications; replacing the host delegate loses extension IPC.
@@ -179,14 +194,12 @@ class BrowserExtensions : public base::SupportsUserData::Data,
                           public TabListInterfaceObserver,
                           public content::WebContentsObserver {
  public:
-  DECLARE_USER_DATA(BrowserExtensions);
   BrowserExtensions(ArcBrowser* wrapper, id delegate)
       : browser_([wrapper browser]->GetWeakPtr()), wrapper_(wrapper),
         delegate_(delegate), scoped_data_(std::make_unique<
             ui::ScopedUnownedUserData<ExtensionsContainer>>(
                 browser_->GetUnownedUserDataHost(), *this)) {
-    typed_data_ = std::make_unique<ui::ScopedUnownedUserData<BrowserExtensions>>(
-        browser_->GetUnownedUserDataHost(), *this);
+    typed_data_ = std::make_unique<BrowserExtensionsHandle>(browser_->GetUnownedUserDataHost(), *this);
     model_ = ToolbarActionsModel::Get(browser_->GetProfile());
     if (model_) model_->AddObserver(this);
     tab_list_ = TabListInterface::From(browser_.get());
@@ -412,7 +425,7 @@ class BrowserExtensions : public base::SupportsUserData::Data,
   __weak ArcBrowser* wrapper_;
   __weak id<ArcExtensionsBrowserDelegate> delegate_;
   std::unique_ptr<ui::ScopedUnownedUserData<ExtensionsContainer>> scoped_data_;
-  std::unique_ptr<ui::ScopedUnownedUserData<BrowserExtensions>> typed_data_;
+  std::unique_ptr<BrowserExtensionsHandle> typed_data_;
   raw_ptr<ToolbarActionsModel> model_ = nullptr;
   raw_ptr<TabListInterface> tab_list_ = nullptr;
   std::map<std::string, std::unique_ptr<ExtensionActionViewModel>> actions_;
@@ -429,7 +442,7 @@ class BrowserExtensions : public base::SupportsUserData::Data,
   base::CallbackListSubscription close_;
   base::WeakPtrFactory<BrowserExtensions> weak_factory_{this};
 };
-DEFINE_USER_DATA(BrowserExtensions);
+DEFINE_USER_DATA(BrowserExtensionsHandle);
 const char kExtensionsKey[] = "ArcBrowserExtensions";
 BrowserExtensions* Bridge(ArcBrowser* wrapper) {
   auto* browser = [wrapper browser];
@@ -636,8 +649,8 @@ id BrowserExtensionDelegate(ArcBrowser* wrapper) {
   return bridge ? bridge->GetDelegate() : nil;
 }
 ArcBrowser* BrowserForHostedExtensions(BrowserWindowInterface* browser) {
-  auto* bridge = browser ? BrowserExtensions::Get(browser->GetUnownedUserDataHost()) : nullptr;
-  return bridge ? bridge->GetWrapper() : nil;
+  auto* handle = browser ? BrowserExtensionsHandle::Get(browser->GetUnownedUserDataHost()) : nullptr;
+  return handle ? handle->owner().GetWrapper() : nil;
 }
 }  // namespace arc
 

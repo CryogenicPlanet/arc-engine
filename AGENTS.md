@@ -6,8 +6,8 @@
   (the plan and notes on open items). Before writing code under `arc/`,
   read `arc/ARCHITECTURE.md`; its rules are binding. `ENGINE.md` has facts about Arc's engine and
   procedures that worked.
-- The target: Arc 1.168.0's app layer runs on our `ArcCore.framework`, built from Chromium
-  156.0.8078.48, and behaves exactly like Arc 1.170.0's own ArcCore wherever the app can tell.
+- The target: Arc 1.168.0's app layer runs on our `ArcCore.framework`, built from current stable
+  Chromium (the version `sync-chromium.sh` pins), and behaves exactly like Arc 1.170.0's own ArcCore wherever the app can tell.
 - ArcMod (`../arc`, github.com/CryogenicPlanet/arc) is the app side. The tests use its agent tools and
   agent builds, so keep it checked out next to this repo on `master`.
 - `specs/<Class>.md` are reviewed static research on each engine class. When a spec and a recording on
