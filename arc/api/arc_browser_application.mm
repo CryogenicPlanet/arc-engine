@@ -184,10 +184,20 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   args.push_back("--no-startup-window");
   args.push_back("--no-first-run");
   // Chrome's code-sign clone protects Chrome's own updater; Arc's app has none.
-  AppendFeatures(args, "disable-features", "MacAppCodeSignClone");
+  AppendFeatures(args, "disable-features", "MacAppCodeSignClone,MacAppCodeSignCloneRenameAsBundle");
   // Arc's engine doesn't expose FedCM (web-features golden), and its account chooser is a views dialog
   // that needs a BrowserView, which Arc's windows don't have.
   AppendFeatures(args, "disable-features", "FedCm");
+  // Match Arc's own ArcCore FieldTrialTestingConfig disables (plus unused page-content extraction):
+  // stops LiveCaption/SODA component observer churn on launch, Chrome-only UI features (Glic/Lens/
+  // ContextualCueing/PageInfo), and background Google service probes that Arc never uses.
+  AppendFeatures(args, "disable-features",
+                 "LiveCaption,PreloadMediaEngagementData,AutofillServerCommunication,"
+                 "ContextualCueingV2,ContextualTasks,Glic,Indigo,LensOverlay,BrowsingTopics,"
+                 "NetworkTimeServiceQuerying,MerchantTrust,PageInfoAboutThisSite,"
+                 "PageInfoAboutThisSiteMoreLangs,EnforcePrivacySandboxAttestations,"
+                 "TailoredSecurityIntegration,ServiceWorkerAutoPreload,"
+                 "AnnotatedPageContentExtraction");
   if (!HasSwitch(args, "user-data-dir") && config.profilePath.length) {
     args.push_back("--user-data-dir=" + base::SysNSStringToUTF8(config.profilePath));
   }
