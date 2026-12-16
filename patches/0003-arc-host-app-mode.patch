@@ -128,6 +128,27 @@ index dc97352790..a32bda9a53 100644
 +#endif
 +
  #endif  // CHROME_APP_CHROME_MAIN_H_
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index 2a95c14be1..a49664b151 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1280,9 +1280,13 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
+-  // Give the browser process a longer treadmill, since crashes
+-  // there have more impact.
+-  ObjcEvilDoers::ZombieEnable(true, is_browser ? 10000 : 1000);
++  // ArcMod: skip ObjcZombie dealloc swizzling (20-frame backtrace() + global
++  // lock on every -[NSObject dealloc] and 10k-object ring buffer) in host mode.
++  if (!command_line.HasSwitch("arcmod-host-app")) {
++    // Give the browser process a longer treadmill, since crashes
++    // there have more impact.
++    ObjcEvilDoers::ZombieEnable(true, is_browser ? 10000 : 1000);
++  }
+ #endif
+ 
+   content::Profiling::ProcessStarted();
 diff --git a/chrome/browser/chrome_browser_application_mac.mm b/chrome/browser/chrome_browser_application_mac.mm
 index bf09ca8ff0..5fb5257eab 100644
 --- a/chrome/browser/chrome_browser_application_mac.mm
