@@ -191,6 +191,12 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   if (!HasSwitch(args, "enable-field-trial-config")) {
     args.push_back("--disable-field-trial-config");
   }
+  // Arc's app sets GOOGLE_DEFAULT_CLIENT_ID/SECRET, which makes Chromium manage Google accounts as Chrome does: at
+  // launch it logs out every Google account on the web that has no browser sign-in, and Arc offers no such sign-in.
+  // Extensions' chrome.identity.getAuthToken then reports that browser sign-in isn't allowed.
+  if (!HasSwitch(args, "allow-browser-signin")) {
+    args.push_back("--allow-browser-signin=false");
+  }
   // Chrome's code-sign clone protects Chrome's own updater; Arc's app has none.
   AppendFeatures(args, "disable-features", "MacAppCodeSignClone,MacAppCodeSignCloneRenameAsBundle");
   // Arc's engine doesn't expose FedCM (web-features golden), and its account chooser is a views dialog
