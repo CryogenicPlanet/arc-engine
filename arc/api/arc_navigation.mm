@@ -87,6 +87,16 @@ ArcNavigationAction* CreateNavigationAction(content::NavigationHandle* handle,
   snapshot.navigation_disposition = navigation_disposition;
   return [[ArcNavigationAction alloc] initWithNavigationAction:&snapshot];
 }
+ArcNavigationAction* CreateNavigationAction(const GURL& url, const GURL& referrer,
+                                          NSInteger navigation_disposition,
+                                          NSUInteger navigation_type) {
+  NavigationActionSnapshot snapshot;
+  snapshot.url = url;
+  snapshot.referrer = referrer.GetAsReferrer();
+  snapshot.navigation_type = navigation_type;
+  snapshot.navigation_disposition = navigation_disposition;
+  return [[ArcNavigationAction alloc] initWithNavigationAction:&snapshot];
+}
 }  // namespace arc
 
 namespace {

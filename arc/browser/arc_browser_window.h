@@ -282,6 +282,15 @@ class ArcBrowserWindow : public BrowserWindow,
   void OnBrowserCreated(BrowserWindowInterface* browser) override;
 
   void ClearNativeWindow();
+  // Arc's app puts the window in and out of full screen. These keep Chrome and the app in step.
+  void OnWindowFullscreenChanged();
+  void ObservePageFullscreen();
+  // Tells the app when a page enters or leaves full screen. False if nobody is listening.
+  bool SyncPageFullscreen(int64_t display_id, const url::Origin* origin = nullptr);
+  // Takes the window out of full screen if the page left while the window was still entering.
+  void LeaveFullscreenAfterPage();
+  // Puts the page back to normal if the window never entered full screen.
+  void CheckEnteredFullscreen(int attempt);
   struct NativeWindowBinding;
 
   ArcLocationBar location_bar_;
@@ -299,6 +308,15 @@ class ArcBrowserWindow : public BrowserWindow,
   std::unique_ptr<autofill::AutofillBubbleHandler> autofill_bubble_handler_;
   base::OnceClosure close_callback_;
   base::CallbackListSubscription close_subscription_;
+  base::CallbackListSubscription fullscreen_subscription_;
+  // The page the app was told is in full screen.
+  base::WeakPtr<content::WebContents> fullscreen_page_;
+  bool page_fullscreen_ = false;
+  // A page asked for full screen and the app hasn't finished changing the window yet.
+  bool page_entering_fullscreen_ = false;
+  // The window change in progress was started by a page, which may have left full screen since.
+  bool page_started_transition_ = false;
+  int fullscreen_attempt_ = 0;
   base::WeakPtrFactory<ArcBrowserWindow> weak_factory_{this};
 };
 

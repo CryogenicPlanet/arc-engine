@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
-index e472bcf216..1f5c3776b0 100644
+index e472bcf216..0d5908f23c 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
 @@ -6,6 +6,7 @@
@@ -10,17 +10,30 @@ index e472bcf216..1f5c3776b0 100644
  #include "base/timer/elapsed_timer.h"
  #include "content/public/browser/file_select_listener.h"
  #include "content/public/browser/web_contents_delegate.h"
-@@ -255,6 +256,9 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+@@ -255,6 +256,22 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
        content::RenderFrameHost* render_frame_host) override;
  
   private:
 +  void CloseContentsWithoutHostHook(content::WebContents* source);
++  content::WebContents* OpenURLFromTabWithoutHost(
++      content::WebContents* source,
++      const content::OpenURLParams& params,
++      base::OnceCallback<void(content::NavigationHandle&)>
++          navigation_handle_callback);
++  content::WebContents* AddNewContentsWithoutHost(
++      content::WebContents* source,
++      std::unique_ptr<content::WebContents> new_contents,
++      const GURL& target_url,
++      ui::mojom::WindowOpenDisposition disposition,
++      const blink::mojom::WindowFeatures& window_features,
++      bool user_gesture,
++      bool* was_blocked);
 +  void ContinueHostCloseContents(base::WeakPtr<content::WebContents> source);
 +
    const base::ElapsedTimer creation_timer_;
  
    const raw_ref<ExclusiveAccessManager> exclusive_access_manager_;
-@@ -266,6 +270,7 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+@@ -266,6 +283,7 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
    const raw_ref<BrowserUiController> browser_ui_controller_;
    const raw_ref<BrowserWindowInterface> browser_;
    ui::ScopedUnownedUserData<BrowserWebContentsDelegate> scoped_data_holder_;
@@ -29,7 +42,7 @@ index e472bcf216..1f5c3776b0 100644
  
  #endif  // CHROME_BROWSER_UI_BROWSER_WEB_CONTENTS_DELEGATE_BROWSER_WEB_CONTENTS_DELEGATE_H_
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
-index e359e9cc62..cb1a337394 100644
+index e359e9cc62..fba7d3f2cf 100644
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
 @@ -6,6 +6,7 @@
@@ -40,14 +53,16 @@ index e359e9cc62..cb1a337394 100644
  #include "base/functional/bind.h"
  #include "base/location.h"
  #include "base/task/single_thread_task_runner.h"
-@@ -686,6 +687,13 @@ void UnloadController::OnTabStripModelChanged(
+@@ -686,6 +687,15 @@ void UnloadController::OnTabStripModelChanged(
  }
  
  void UnloadController::TabStripEmpty() {
 +  // Closing one hosted tab does not start a window-close transaction. Keep the
 +  // idle state so Arc can insert a replacement tab into the same Browser.
++  // Not for a window Chrome drew itself, which closes when empty.
 +  if (state_ == State::kIdle && !force_skip_warning_user_on_close() &&
-+      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      !BrowserWindow::FromBrowser(browser_)->AsBrowserView()) {
 +    return;
 +  }
 +

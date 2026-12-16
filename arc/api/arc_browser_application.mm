@@ -196,18 +196,26 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   // Arc's engine doesn't expose FedCM (web-features golden), and its account chooser is a views dialog
   // that needs a BrowserView, which Arc's windows don't have.
   AppendFeatures(args, "disable-features", "FedCm");
+  // The app keeps running with no windows and opens the next one in the same profile (getBrowserContext:type:), so
+  // Chromium mustn't unload a profile when its last window closes; the app crashes if it's gone.
+  AppendFeatures(args, "disable-features", "DestroyProfileOnBrowserClose");
   // Match Arc's own ArcCore FieldTrialTestingConfig disables (plus unused page-content extraction):
   // stops LiveCaption/SODA component observer churn on launch, Chrome-only UI features (Glic/Lens/
   // ContextualCueing/PageInfo), and background Google service probes that Arc never uses.
   AppendFeatures(args, "disable-features",
-                 "LiveCaption,PreloadMediaEngagementData,AutofillServerCommunication,"
+                 "LiveCaption,AutofillServerCommunication,"
                  "ContextualCueingV2,ContextualTasks,Glic,Indigo,LensOverlay,BrowsingTopics,"
-                 "NetworkTimeServiceQuerying,MerchantTrust,PageInfoAboutThisSite,"
-                 "PageInfoAboutThisSiteMoreLangs,EnforcePrivacySandboxAttestations,"
-                 "TailoredSecurityIntegration,ServiceWorkerAutoPreload,"
+                 "MerchantTrust,PageInfoAboutThisSite,"
+                 "PageInfoAboutThisSiteMoreLangs,TailoredSecurityIntegration,"
                  "AnnotatedPageContentExtraction");
   if (!HasSwitch(args, "user-data-dir") && config.profilePath.length) {
-    args.push_back("--user-data-dir=" + base::SysNSStringToUTF8(config.profilePath));
+    // The app passes its Application Support folder; like Arc's engine, keep Chromium's data in "User Data" there.
+    args.push_back("--user-data-dir=" +
+                   base::SysNSStringToUTF8([config.profilePath stringByAppendingPathComponent:@"User Data"]));
+    // Chromium reads no existing ("v10") logins or protected settings in a data folder other than its built-in
+    // default, so that nobody can start it on a copied profile. The app's own folder is this engine's default, and
+    // it holds data that Arc's engine wrote. A folder given on the command line stays protected.
+    AppendFeatures(args, "disable-features", "KeychainKeyProviderUserDataDirProtection");
   }
 
   static base::NoDestructor<std::vector<const char*>> argv;
@@ -216,6 +224,7 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
     argv->push_back(arg.c_str());
   }
   arc::InstallExtensionProfileInitializationHook();
+  arc::InstallLinkOpening();
   int exit_code = ChromeMainInitializeHostedBrowser(static_cast<int>(argv->size()), argv->data());
   if (exit_code != 0) {
     LOG(ERROR) << "ArcCore: browser initialization stopped with exit code " << exit_code;

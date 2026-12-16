@@ -4,17 +4,21 @@
 
 #include "arc/browser/arc_browser_window.h"
 #include "arc/browser/extensions_bridge.h"
+#include "arc/browser/link_opening.h"
 #import <objc/message.h>
 #include "base/check.h"
 #include "base/memory/weak_ptr.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/task/single_thread_task_runner.h"
 #include <memory>
 #include <vector>
 #include "base/scoped_observation.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "base/supports_user_data.h"
 #include "chrome/browser/profiles/profile.h"
@@ -26,6 +30,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "components/sessions/core/session_id.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
@@ -169,6 +174,7 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
         ? change.GetInsert() : nullptr;
     const bool notify_created = inserted && !inserted->contents.empty() &&
         !arc::HasCoreWebContentsData(inserted->contents.front().contents.get()) &&
+        !arc::IsOpeningLink() &&
         [wrapper hasCoreDelegateBridge];
     // Native 43065dc compares each insertion to the current active contents,
     // independently of selection.active_tab_changed(). Popup and app-popup
@@ -199,7 +205,9 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
     } else if (change.type() == TabStripModelChange::kRemoved) {
       for (const auto& entry : change.GetRemove()->contents) {
         append(entry.contents.get(), @"removed");
-        if (entry.tab_detach_reason == tabs::TabInterface::DetachReason::kDelete) {
+        // A page moving to another window is not closing, even when its tab model can't move with it.
+        if (entry.tab_detach_reason == tabs::TabInterface::DetachReason::kDelete &&
+            entry.remove_reason != TabRemovedReason::kInsertedIntoOtherTabStrip) {
           ArcSessionID* identifier = entry.session_id
               ? [[ArcSessionID alloc] initWithSessionId:&*entry.session_id] : nil;
           [closing addObject:@[[ArcWebContents wrapperForWebContents:entry.contents.get()], identifier ?: NSNull.null]];
@@ -399,7 +407,8 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 @synthesize windowIdentifier = _windowIdentifier;
 
 + (instancetype)wrapperForBrowser:(BrowserWindowInterface*)browser {
-  if (!browser) {
+  // Chrome draws extension pop-ups itself; those aren't Arc windows.
+  if (!browser || BrowserWindow::FromBrowser(browser)->AsBrowserView()) {
     return nil;
   }
   auto* window = static_cast<arc::ArcBrowserWindow*>(browser->GetWindow());
@@ -533,10 +542,32 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   if (!_browser) {
     return;
   }
-  auto native = [contents takeOwnedWebContents];
-  if (native) {
-    _browser->GetTabStripModel()->InsertWebContentsAt(
-        -1, std::move(native), [contents foregroundForInsertion] ? ADD_ACTIVE : 0);
+  TabStripModel* target = _browser->GetTabStripModel();
+  if (auto created = [contents takeOwnedWebContents]) {
+    target->InsertWebContentsAt(-1, std::move(created), [contents foregroundForInsertion] ? ADD_ACTIVE : 0);
+    return;
+  }
+  // A page that is already in a window moves here, still running: Little Arc's "Open in Space", for example.
+  // Native 437b014 makes the same checks, appends it, and activates it only in an empty browser.
+  content::WebContents* native = [contents webContents];
+  tabs::TabInterface* tab = native ? tabs::TabInterface::MaybeGetFromContents(native) : nullptr;
+  BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!source || source == _browser.get() || source->GetProfile() != _browser->GetProfile()) {
+    LOG(ERROR) << "Arc: can't move a page to this browser: "
+               << (!source ? "it isn't in a browser" : source == _browser.get() ? "it's already there" : "different profile");
+    return;
+  }
+  TabStripModel* from = source->GetTabStripModel();
+  const int index = from->GetIndexOfWebContents(native);
+  if (index == TabStripModel::kNoTab) { return; }
+  const int add_types = target->empty() ? ADD_ACTIVE | ADD_INHERIT_OPENER : ADD_NONE;
+  if (source->GetType() == _browser->GetType()) {
+    auto moved = from->DetachTabAtForInsertion(index);
+    target->InsertDetachedTabAt(target->count(), std::move(moved), add_types);
+  } else {
+    // Chromium doesn't let a tab model change window type, only its page (chrome::ConvertPopupToTabbedBrowser).
+    auto moved = from->DetachWebContentsAtForInsertion(index);
+    target->InsertWebContentsAt(target->count(), std::move(moved), add_types);
   }
 }
 @end
@@ -574,3 +605,13 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   return browser;
 }
 @end
+
+namespace arc {
+void ReportPageFromUnmanagedSource(content::WebContents* contents) {
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  ArcBrowser* browser = tab ? [ArcBrowser wrapperForBrowser:tab->GetBrowserWindowInterface()] : nil;
+  if ([browser hasCoreDelegateBridge]) {
+    [browser didInsertWebContents:contents active:tab->IsActivated() notifyCreated:YES];
+  }
+}
+}  // namespace arc

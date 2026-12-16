@@ -6,9 +6,17 @@
 
 #include "arc/api/arc_save_requests.h"
 #include "arc/browser/arc_modal_dialog_host.h"
+#include "base/strings/sys_string_conversions.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+#include "components/input/native_web_keyboard_event.h"
+#include "content/public/browser/render_frame_host.h"
+#include "ui/display/types/display_constants.h"
 #include "chrome/browser/ui/autofill/autofill_bubble_handler.h"
 
 #import <AppKit/AppKit.h>
+
+#import "arc/api/arc_internal.h"
 
 #include <utility>
 
@@ -34,6 +42,8 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/mac/coordinate_conversion.h"
 #include "base/functional/bind.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 
 // The native adapter and its notification tracker each retain the bound window.
 // The tracker keeps it alive while the synchronous WillClose callback clears
@@ -42,17 +52,43 @@
  @private
   NSWindow* __strong _window;
   base::OnceClosure _onClose;
+  base::RepeatingClosure _onFullscreenChange;
 }
 - (instancetype)initWithWindow:(NSWindow*)window
-                      onClose:(base::OnceClosure)onClose;
+                      onClose:(base::OnceClosure)onClose
+           onFullscreenChange:(base::RepeatingClosure)onFullscreenChange;
+@end
+
+@interface ArcWebContents (BrowserWindowFullscreen)
+- (id)uiDelegate;
+@end
+@interface ArcBrowser (BrowserWindowFullscreen)
+- (id)delegate;
+@end
+@protocol ArcPageFullscreenUI <NSObject>
+- (void)webContentsDidRequestEnterFullscreen:(ArcWebContents*)contents
+                               withDisplayId:(int64_t)displayId
+                            requestingOrigin:(NSString*)origin;
+- (void)webContentsDidRequestExitFullscreen:(ArcWebContents*)contents;
+@end
+@protocol ArcBrowserFullscreenDelegate <NSObject>
+- (void)browser:(ArcBrowser*)browser didChangeFullscreenState:(BOOL)fullscreen initiatedBy:(int64_t)initiator;
 @end
 
 @implementation CoreWindowBindingTracker
 - (instancetype)initWithWindow:(NSWindow*)window
-                      onClose:(base::OnceClosure)onClose {
+                      onClose:(base::OnceClosure)onClose
+           onFullscreenChange:(base::RepeatingClosure)onFullscreenChange {
   if ((self = [super init])) {
     _window = window;
     _onClose = std::move(onClose);
+    _onFullscreenChange = std::move(onFullscreenChange);
+    for (NSNotificationName name in @[ NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification ]) {
+      [NSNotificationCenter.defaultCenter addObserver:self
+                                             selector:@selector(onFullscreenChange:)
+                                                 name:name
+                                               object:window];
+    }
     [NSNotificationCenter.defaultCenter
         addObserver:self
            selector:@selector(onWindowWillClose:)
@@ -63,6 +99,14 @@
 }
 - (void)dealloc {
   [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)onFullscreenChange:(NSNotification*)notification {
+  // The app can release this tracker while it reacts.
+  __attribute__((objc_precise_lifetime)) CoreWindowBindingTracker* keep_alive = self;
+  base::RepeatingClosure changed = _onFullscreenChange;
+  if (changed) {
+    changed.Run();
+  }
 }
 - (void)onWindowWillClose:(NSNotification*)notification {
   // Clearing the adapter also releases its tracker. Keep this notification
@@ -304,7 +348,9 @@ ui::mojom::WindowShowState ArcBrowserWindow::GetWindowShowState() const {
 }
 
 bool ArcBrowserWindow::IsFullscreen() const {
-  return (GetNativeWindow().GetNativeNSWindow().styleMask & NSWindowStyleMaskFullScreen) != 0;
+  // Counting a window that is still entering lets a page leave again before the animation ends.
+  return page_entering_fullscreen_ ||
+         (GetNativeWindow().GetNativeNSWindow().styleMask & NSWindowStyleMaskFullScreen) != 0;
 }
 
 bool ArcBrowserWindow::UpdateToolbarSecurityState() {
@@ -339,7 +385,17 @@ ArcBrowserWindow::PreHandleKeyboardEvent(
 
 bool ArcBrowserWindow::HandleKeyboardEvent(
     const input::NativeWebKeyboardEvent& event) {
-  return false;
+  // A focused page takes every shortcut first. Give the ones it didn't use to the app's menus, as Chrome does.
+  NSEvent* native_event = event.os_event.Get();
+  if (event.skip_if_unhandled || !native_event || native_event.type != NSEventTypeKeyDown ||
+      !(native_event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption))) {
+    return false;
+  }
+  // The page can answer late, after another window took over. The menus act on the key window.
+  if (!native_event.window.keyWindow) {
+    return false;
+  }
+  return [NSApp.mainMenu performKeyEquivalent:native_event];
 }
 
 bool ArcBrowserWindow::IsTabStripEditable() const {
@@ -442,7 +498,10 @@ void ArcBrowserWindow::SetNativeWindow(gfx::NativeWindow window) {
     binding->tracker = [[CoreWindowBindingTracker alloc]
         initWithWindow:native_window
                onClose:base::BindOnce(&ArcBrowserWindow::ClearNativeWindow,
-                                      weak_self)];
+                                      weak_self)
+    onFullscreenChange:base::BindRepeating(&ArcBrowserWindow::OnWindowFullscreenChanged,
+                                           weak_self)];
+    ObservePageFullscreen();
   }
 }
 
@@ -502,13 +561,120 @@ Profile* ArcBrowserWindow::GetProfile() {
 void ArcBrowserWindow::EnterFullscreen(const url::Origin& origin,
                                        ExclusiveAccessBubbleType bubble_type,
                                        FullscreenTabParams fullscreen_tab_params) {
+  if (SyncPageFullscreen(fullscreen_tab_params.display_id, &origin)) {
+    return;  // the app changes the window
+  }
   if (!IsFullscreen()) {
     [GetNativeWindow().GetNativeNSWindow() toggleFullScreen:nil];
   }
 }
 void ArcBrowserWindow::ExitFullscreen() {
+  if (SyncPageFullscreen(display::kInvalidDisplayId)) {
+    return;
+  }
   if (IsFullscreen()) {
     [GetNativeWindow().GetNativeNSWindow() toggleFullScreen:nil];
+  }
+}
+
+void ArcBrowserWindow::ObservePageFullscreen() {
+  auto* manager = browser_ ? ExclusiveAccessManager::From(browser_.get()) : nullptr;
+  if (!manager || fullscreen_subscription_) {
+    return;
+  }
+  // Covers a page entering or leaving full screen while the window stays full screen.
+  fullscreen_subscription_ = manager->fullscreen_controller()->RegisterOnFullscreenStateChanged(
+      base::BindRepeating([](ArcBrowserWindow* window) { window->SyncPageFullscreen(display::kInvalidDisplayId); },
+                          base::Unretained(this)));
+}
+
+bool ArcBrowserWindow::SyncPageFullscreen(int64_t display_id, const url::Origin* origin) {
+  auto* manager = browser_ ? ExclusiveAccessManager::From(browser_.get()) : nullptr;
+  const bool wanted = manager && manager->fullscreen_controller()->IsTabFullscreen();
+  if (wanted == page_fullscreen_) {
+    return false;
+  }
+  content::WebContents* page = wanted ? GetWebContentsForExclusiveAccess() : fullscreen_page_.get();
+  ArcWebContents* owner = page ? [ArcWebContents wrapperForWebContents:page] : nil;
+  id<ArcPageFullscreenUI> ui = [owner respondsToSelector:@selector(uiDelegate)] ? [owner uiDelegate] : nil;
+  if (![ui respondsToSelector:@selector(webContentsDidRequestEnterFullscreen:withDisplayId:requestingOrigin:)]) {
+    page_fullscreen_ = false;
+    page_entering_fullscreen_ = false;
+    fullscreen_page_.reset();
+    return false;
+  }
+  page_fullscreen_ = wanted;
+  page_entering_fullscreen_ = wanted && !IsFullscreen();
+  if (page_entering_fullscreen_) {
+    page_started_transition_ = true;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&ArcBrowserWindow::CheckEnteredFullscreen, weak_factory_.GetWeakPtr(), ++fullscreen_attempt_),
+        base::Seconds(5));
+  }
+  fullscreen_page_ = wanted ? page->GetWeakPtr() : nullptr;
+  if (wanted) {
+    const url::Origin requester = origin ? *origin : page->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+    [ui webContentsDidRequestEnterFullscreen:owner
+                               withDisplayId:display_id
+                            requestingOrigin:base::SysUTF8ToNSString(requester.Serialize())];
+  } else {
+    [ui webContentsDidRequestExitFullscreen:owner];
+  }
+  return true;
+}
+
+void ArcBrowserWindow::LeaveFullscreenAfterPage() {
+  if (page_fullscreen_ || !IsFullscreen()) {
+    return;
+  }
+  content::WebContents* page = GetWebContentsForExclusiveAccess();
+  ArcWebContents* owner = page ? [ArcWebContents wrapperForWebContents:page] : nil;
+  id<ArcPageFullscreenUI> ui = [owner respondsToSelector:@selector(uiDelegate)] ? [owner uiDelegate] : nil;
+  if ([ui respondsToSelector:@selector(webContentsDidRequestExitFullscreen:)]) {
+    [ui webContentsDidRequestExitFullscreen:owner];
+  } else {
+    [GetNativeWindow().GetNativeNSWindow() toggleFullScreen:nil];
+  }
+}
+
+void ArcBrowserWindow::CheckEnteredFullscreen(int attempt) {
+  if (attempt != fullscreen_attempt_) {
+    return;
+  }
+  page_started_transition_ = false;
+  if (!page_entering_fullscreen_) {
+    return;
+  }
+  page_entering_fullscreen_ = false;
+  if (auto* manager = browser_ ? ExclusiveAccessManager::From(browser_.get()) : nullptr) {
+    manager->fullscreen_controller()->WindowFullscreenStateChanged();
+  }
+}
+
+void ArcBrowserWindow::OnWindowFullscreenChanged() {
+  page_entering_fullscreen_ = false;
+  if (std::exchange(page_started_transition_, false) && !page_fullscreen_ && IsFullscreen()) {
+    // macOS ignores a request to leave while the window is still entering, so ask again now.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ArcBrowserWindow::LeaveFullscreenAfterPage, weak_factory_.GetWeakPtr()));
+  }
+  auto weak_self = weak_factory_.GetWeakPtr();
+  ObservePageFullscreen();
+  if (!browser_) {
+    return;
+  }
+  ArcBrowser* owner = [ArcBrowser wrapperForBrowser:browser_.get()];
+  const bool by_page = page_fullscreen_;
+  if (auto* manager = ExclusiveAccessManager::From(browser_.get())) {
+    manager->fullscreen_controller()->WindowFullscreenStateChanged();
+  }
+  if (!weak_self) {
+    return;
+  }
+  id<ArcBrowserFullscreenDelegate> delegate = [owner respondsToSelector:@selector(delegate)] ? [owner delegate] : nil;
+  if ([delegate respondsToSelector:@selector(browser:didChangeFullscreenState:initiatedBy:)]) {
+    [delegate browser:owner didChangeFullscreenState:IsFullscreen() initiatedBy:by_page ? 1 : 0];
   }
 }
 void ArcBrowserWindow::UpdateExclusiveAccessBubble(

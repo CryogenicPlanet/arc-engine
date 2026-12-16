@@ -224,7 +224,7 @@ index f422e81db8..a135773626 100644
    // Verify if user is eligible for iOS promo, and attempt showing if they are.
    ios_promos_utils::VerifyIOSPromoEligibility(
 diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
-index e3026ddbf5..477ae0c886 100644
+index e3026ddbf5..637cfe09b7 100644
 --- a/chrome/browser/ui/browser.cc
 +++ b/chrome/browser/ui/browser.cc
 @@ -304,7 +304,10 @@ Browser::Browser(BrowserWindowCreateParams params)
@@ -239,13 +239,15 @@ index e3026ddbf5..477ae0c886 100644
      CHECK_IS_TEST() << "BrowserWindowCreateParams::window is a test-only param";
    }
    window_ =
-@@ -614,6 +617,16 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+@@ -614,6 +617,18 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
  }
  
  void Browser::TabStripEmpty() {
 +  // Arc owns the window lifetime; an empty hosted tab strip can receive another
 +  // tab. Explicit window-close transactions still run through the normal path.
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++  // A window Chrome drew itself (an extension's pop-up) still closes when empty.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      !window_->AsBrowserView()) {
 +    auto* unload = UnloadController::From(this);
 +    if (!unload->is_attempting_to_close_browser() &&
 +        !unload->force_skip_warning_user_on_close()) {

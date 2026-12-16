@@ -130,6 +130,8 @@ BOOL ArcSessionsDidInsertWebContents(ArcBrowser* browser, content::WebContents* 
 // profiles. Binding itself needs no initialized Chrome globals or UI task runner.
 namespace arc {
 void InstallExtensionProfileInitializationHook();
+// Lets the app decide where links open. Only for a browser hosted by the app.
+void InstallLinkOpening();
 }
 
 // The app's ArcBrowserApplicationDelegate (ADKApplication), weak; nil before -[ArcBrowserApplication init:].

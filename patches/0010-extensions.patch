@@ -1,3 +1,31 @@
+diff --git a/chrome/browser/extensions/api/messaging/launch_context_posix.cc b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
+index 686da41336..c887ecfeb9 100644
+--- a/chrome/browser/extensions/api/messaging/launch_context_posix.cc
++++ b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
+@@ -49,6 +49,23 @@ base::FilePath LaunchContext::FindManifest(const std::string& host_name,
+     result = FindManifestInDir(chrome::DIR_NATIVE_MESSAGING, host_name);
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: desktop apps register with Chrome, and Arc's engine looks there.
++  if (result.empty() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    const base::FilePath name("Google/Chrome/NativeMessagingHosts/" +
++                              host_name + ".json");
++    base::FilePath support;
++    if (allow_user_level_hosts &&
++        base::PathService::Get(base::DIR_APP_DATA, &support) &&
++        base::PathExists(support.Append(name))) {
++      result = support.Append(name);
++    } else if (base::PathExists(base::FilePath("/Library").Append(name))) {
++      result = base::FilePath("/Library").Append(name);
++    }
++  }
++#endif
++
+   if (result.empty()) {
+     error_message = "Can't find native messaging host " + host_name;
+   }
 diff --git a/chrome/browser/extensions/chrome_extension_system.cc b/chrome/browser/extensions/chrome_extension_system.cc
 index 53e2ad0e84..9f1fd7ec26 100644
 --- a/chrome/browser/extensions/chrome_extension_system.cc

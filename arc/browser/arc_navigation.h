@@ -12,6 +12,7 @@ namespace content {
 class NavigationHandle;
 class NavigationEntry;
 }
+class GURL;
 
 ARC_EXPORT @interface ArcNavigationAction : NSObject
 - (instancetype)initWithNavigationAction:(const void*)snapshot;
@@ -38,6 +39,11 @@ ArcBackForwardList* CreateCoreBackForwardList(
 ArcNavigationAction* CreateNavigationAction(content::NavigationHandle* handle,
                                           NSInteger navigation_disposition,
                                           NSUInteger navigation_type = 0);
+// The same for a page that is about to open, which has no navigation yet.
+ArcNavigationAction* CreateNavigationAction(const GURL& url,
+                                          const GURL& referrer,
+                                          NSInteger navigation_disposition,
+                                          NSUInteger navigation_type);
 }
 
 ARC_EXPORT @interface ArcNavigation : NSObject

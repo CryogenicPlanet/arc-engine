@@ -2,8 +2,10 @@
 
 #import "arc/api/arc_internal.h"
 #import "arc/browser/arc_navigation.h"
+#import "arc/browser/link_opening.h"
 #import "arc/browser/core_render_state.h"
 
+#include "arc/browser/ui_hooks.h"
 #include "base/memory/weak_ptr.h"
 #include <bit>
 #include <cstdint>
@@ -26,9 +28,16 @@
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/autofill/autofill_client_provider.h"
 #include "chrome/browser/ui/autofill/autofill_client_provider_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tab_contents/core_tab_helper.h"
+#include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
+#include "base/process/kill.h"
+#include "base/scoped_observation.h"
+#include "components/blocked_content/popup_blocker_tab_helper.h"
+#include "components/blocked_content/url_list_manager.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/infobars/content/content_infobar_manager.h"
@@ -38,6 +47,8 @@
 #include "content/public/browser/render_frame_host.h"
 #include "ui/gfx/geometry/rect.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/tabs/public/tab_alert.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/zoom/zoom_controller.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "content/public/browser/navigation_controller.h"
@@ -183,8 +194,18 @@ static_assert(sizeof(CoreWebContentsConfiguration) == 24);
 @synthesize hostedContents = _hostedContents;
 @end
 
+// The view Arc's app puts in its windows, as in Arc's engine: it takes the keyboard for the page. Without it the app
+// never focuses a page it shows (Chromium's own view turns focus down), so the tab doesn't become the active one and
+// Chromium refuses it full screen, which needs a focused page in the active tab.
+ARC_EXPORT @interface WebContentsHostView : NSView
+- (instancetype)initWithContents:(ArcWebContents*)contents;
+- (void)hostPageView:(NSView*)view;
+@end
+
 @interface ArcWebContents ()
 - (instancetype)initWithWebContents:(const void*)contents;
+- (NSView*)renderWidgetHostView;
+- (void)focusPage;
 - (void)refreshNativeState __attribute__((objc_direct));
 - (void)invalidateNativeStateRefresh __attribute__((objc_direct));
 - (void)nativeNavigationStateChanged:(content::InvalidateTypes)flags fromContents:(content::WebContents*)contents __attribute__((objc_direct));
@@ -261,6 +282,10 @@ struct CoreSecuritySnapshot {
 - (void)webContents:(ArcWebContents*)contents didChangeStatusText:(NSString*)text;
 - (void)webContents:(ArcWebContents*)contents didChangeVisibleSecurityState:(ArcSecureContext*)context;
 - (void)webContentsRenderViewReady:(ArcWebContents*)contents;
+- (void)webContentsProcessGone:(ArcWebContents*)contents;
+- (void)webContents:(ArcWebContents*)contents didChangeAudibleState:(BOOL)audible;
+- (void)webContents:(ArcWebContents*)contents didChangeMuteState:(BOOL)muted;
+- (void)webContents:(ArcWebContents*)contents hasBlockedPopupWindowsChanged:(BOOL)blocked;
 @end
 
 // The stored bridge survives nil unregister. Every nonnil delegate assignment
@@ -306,8 +331,10 @@ class CoreNavigationPolicyThrottle final : public content::NavigationThrottle {
     CHECK_GE(policy, 0);
     CHECK_LT(policy, 12);
     // The delegate returns the destination disposition; current-tab navigation
-    // continues here. A declined/redirected request must not also commit here.
-    return policy == 1 ? PROCEED : CANCEL_AND_IGNORE;
+    // continues here. Any other page is opened by us, as Arc's engine does: a
+    // pinned tab's link to another site, which Arc then shows in Peek.
+    if (policy == 1) { return PROCEED; }
+    return arc::OpenNavigationElsewhere(handle, policy) ? CANCEL_AND_IGNORE : PROCEED;
   }
 };
 
@@ -323,7 +350,8 @@ void InstallNavigationPolicyHook() {
       });
 }
 
-class ArcContentsObserver : public content::WebContentsObserver {
+class ArcContentsObserver : public content::WebContentsObserver,
+                            public blocked_content::UrlListManager::Observer {
  public:
   ArcContentsObserver(content::WebContents* contents, ArcWebContents* wrapper)
       : content::WebContentsObserver(contents), wrapper_(wrapper),
@@ -347,6 +375,12 @@ class ArcContentsObserver : public content::WebContentsObserver {
     ArcWebContents* wrapper = wrapper_;
     const bool committed = handle->HasCommitted();
     const bool in_page = handle->IsSameDocument();
+    if (committed && !in_page) { SetHasBlockedPopups(false); }
+    // Chrome attaches this helper when the page joins a browser.
+    if (auto* popups = blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents());
+        popups && !popups_observation_.IsObserving()) {
+      popups_observation_.Observe(popups->manager());
+    }
     const bool restored = handle->IsServedFromBackForwardCache();
     const int error = handle->GetNetErrorCode();
     const uint64_t generation = ++navigation_generation_;
@@ -419,14 +453,13 @@ class ArcContentsObserver : public content::WebContentsObserver {
     // Native TAB falls through to traits; TAB|AUDIO still posts once.
     if (flags & (content::INVALIDATE_TYPE_TAB | content::INVALIDATE_TYPE_AUDIO)) {
       PostCoreUI(^{
-        // Native 4413050 materializes a fresh set per delivery, before loading
-        // its weak owner. Keep the receipt-time payload as native ordinals.
-        NSMutableIndexSet* traits = [NSMutableIndexSet indexSet];
-        for (uint32_t trait : state.traits) {
-          if (trait <= 13) { [traits addIndex:trait]; }
-        }
+        // Read on delivery: Chromium sends this notification before it updates the tab's alerts.
         ArcWebContents* owner = weak_owner;
-        if (owner) { owner.tabTraits = traits; }
+        auto* native = [owner webContents];
+        if (!native) { return; }
+        NSMutableIndexSet* traits = [NSMutableIndexSet indexSet];
+        for (uint32_t trait : ActiveTraits(native)) { [traits addIndex:trait]; }
+        owner.tabTraits = traits;
       });
     }
   }
@@ -486,6 +519,55 @@ class ArcContentsObserver : public content::WebContentsObserver {
       }
     });
   }
+  // Arc draws its own crashed-page screen from this; -errorStatus has the reason.
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override {
+    switch (status) {
+      case base::TERMINATION_STATUS_NORMAL_TERMINATION:
+      case base::TERMINATION_STATUS_STILL_RUNNING:
+        return;
+      default:
+        break;
+    }
+    PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+      // Arc's crash screen is see-through, and would show the dead page's colour. The next page's first frame sets it.
+      owner.rootBackgroundColor = nil;
+      if ([delegate respondsToSelector:@selector(webContentsProcessGone:)]) { [delegate webContentsProcessGone:owner]; }
+    });
+  }
+  // The page has a live process again: Arc takes its crashed-page screen away.
+  void RenderViewReady() override {
+    PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+      if ([delegate respondsToSelector:@selector(webContentsRenderViewReady:)]) {
+        [delegate webContentsRenderViewReady:owner];
+      }
+    });
+  }
+  void OnAudioStateChanged(bool audible) override {
+    PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+      if ([delegate respondsToSelector:@selector(webContents:didChangeAudibleState:)]) {
+        [delegate webContents:owner didChangeAudibleState:audible];
+      }
+    });
+  }
+  void DidUpdateAudioMutingState(bool muted) override {
+    PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+      if ([delegate respondsToSelector:@selector(webContents:didChangeMuteState:)]) {
+        [delegate webContents:owner didChangeMuteState:muted];
+      }
+    });
+  }
+  // blocked_content::UrlListManager::Observer: a pop-up was blocked on this page.
+  void BlockedUrlAdded(int32_t, const GURL&) override { SetHasBlockedPopups(true); }
+  void OnUrlListManagerDestroying(blocked_content::UrlListManager*) override { popups_observation_.Reset(); }
+  void SetHasBlockedPopups(bool blocked) {
+    if (has_blocked_popups_ == blocked) { return; }
+    has_blocked_popups_ = blocked;
+    PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+      if ([delegate respondsToSelector:@selector(webContents:hasBlockedPopupWindowsChanged:)]) {
+        [delegate webContents:owner hasBlockedPopupWindowsChanged:blocked];
+      }
+    });
+  }
   void DidChangeThemeColor() override {
     if (!web_contents()) { return; }
     const auto color = web_contents()->GetThemeColor();
@@ -504,6 +586,8 @@ class ArcContentsObserver : public content::WebContentsObserver {
     PostCoreUI(^{
       if (native) { PostFocus(weak_owner, true); }
     });
+    // The app shows tabs by itself, so the focused page is what tells Chromium which tab is the active one.
+    content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(&ActivateTab, native));
   }
   void OnWebContentsLostFocus(content::RenderWidgetHost*) override {
     PostFocus(wrapper_, false);
@@ -521,8 +605,34 @@ class ArcContentsObserver : public content::WebContentsObserver {
     NSString* __strong title = nil;
     NSString* __strong status = nil;
     gfx::Image favicon;
-    std::vector<uint32_t> traits;
   };
+  // What the tab is using, in Arc's numbers (ADKModels.TabTrait). 1 shows the recording dot in the sidebar.
+  static std::vector<uint32_t> ActiveTraits(content::WebContents* contents) {
+    std::vector<uint32_t> traits;
+    tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+    auto* alerts = tab ? tabs::TabAlertController::From(tab) : nullptr;
+    if (!alerts) { return traits; }
+    for (tabs::TabAlert alert : alerts->GetAllActiveAlerts()) {
+      switch (alert) {
+        case tabs::TabAlert::kMediaRecording:
+        case tabs::TabAlert::kAudioRecording:
+        case tabs::TabAlert::kVideoRecording: traits.push_back(1); break;
+        case tabs::TabAlert::kTabCapturing: traits.push_back(2); break;
+        case tabs::TabAlert::kAudioPlaying: traits.push_back(3); break;
+        case tabs::TabAlert::kAudioMuting: traits.push_back(4); break;
+        case tabs::TabAlert::kBluetoothConnected: traits.push_back(5); break;
+        case tabs::TabAlert::kBluetoothScanActive: traits.push_back(6); break;
+        case tabs::TabAlert::kUsbConnected: traits.push_back(7); break;
+        case tabs::TabAlert::kHidConnected: traits.push_back(8); break;
+        case tabs::TabAlert::kSerialConnected: traits.push_back(9); break;
+        case tabs::TabAlert::kPipPlaying: traits.push_back(10); break;
+        case tabs::TabAlert::kDesktopCapturing: traits.push_back(11); break;
+        case tabs::TabAlert::kVrPresentingInHeadset: traits.push_back(12); break;
+        default: break;
+      }
+    }
+    return traits;
+  }
   NativeNavigationState CaptureState(content::InvalidateTypes flags) {
     NativeNavigationState state;
     auto* native = web_contents();
@@ -547,12 +657,26 @@ class ArcContentsObserver : public content::WebContentsObserver {
       auto* entry = native->GetController().GetLastCommittedEntry();
       if (entry && entry->GetFavicon().valid) { state.favicon = entry->GetFavicon().image; }
     }
-    if (flags & (content::INVALIDATE_TYPE_TAB | content::INVALIDATE_TYPE_AUDIO)) {
-      // The nonempty cached-alert/ICE provider is staged separately. Preserve
-      // its native vector until each delivery constructs the Objective-C set.
-      state.traits = {};
-    }
     return state;
+  }
+  // Delivers to the UI delegate that is current when the task runs.
+  void PostUI(void (^deliver)(ArcWebContents*, id<CoreContentsDelegate>)) {
+    __weak ArcWebContents* weak_owner = wrapper_;
+    __weak CoreUIDelegateBridge* weak_bridge = [wrapper_ coreUIDelegateBridge];
+    PostCoreUI(^{
+      ArcWebContents* owner __attribute__((objc_precise_lifetime)) = weak_owner;
+      CoreUIDelegateBridge* bridge __attribute__((objc_precise_lifetime)) = weak_bridge;
+      if (owner && bridge.delegate) { deliver(owner, bridge.delegate); }
+    });
+  }
+  static void ActivateTab(base::WeakPtr<content::WebContents> contents) {
+    auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents.get()) : nullptr;
+    BrowserWindowInterface* browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
+    TabStripModel* tabs = browser ? browser->GetTabStripModel() : nullptr;
+    const int index = tabs ? tabs->GetIndexOfWebContents(contents.get()) : TabStripModel::kNoTab;
+    if (index != TabStripModel::kNoTab && index != tabs->active_index()) {
+      tabs->ActivateTabAt(index);
+    }
   }
   static void PostFocus(ArcWebContents* wrapper, bool focused) {
     __weak ArcWebContents* weak_owner = wrapper;
@@ -576,6 +700,9 @@ class ArcContentsObserver : public content::WebContentsObserver {
   }
   __weak ArcWebContents* wrapper_;
   uint64_t navigation_generation_ = 0;
+  bool has_blocked_popups_ = false;
+  base::ScopedObservation<blocked_content::UrlListManager, blocked_content::UrlListManager::Observer>
+      popups_observation_{this};
   uint32_t next_navigation_id_ = 0;
   std::shared_ptr<arc::CoreHistoryModel> history_model_;
 };
@@ -612,6 +739,52 @@ uint64_t NextDiagnosticID() {
 }
 }  // namespace
 
+@implementation WebContentsHostView {
+  __weak ArcWebContents* _hostedPage;
+}
+- (instancetype)initWithContents:(ArcWebContents*)contents {
+  if ((self = [super initWithFrame:NSZeroRect])) {
+    _hostedPage = contents;
+  }
+  return self;
+}
+- (void)hostPageView:(NSView*)view {
+  if (view && view.superview != self) {
+    view.frame = self.bounds;
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self addSubview:view];
+  }
+}
+- (void)setFrameSize:(NSSize)size {
+  [super setFrameSize:size];
+  for (NSView* view in self.subviews) {
+    view.frame = self.bounds;
+  }
+}
+- (BOOL)acceptsFirstResponder {
+  return [_hostedPage renderWidgetHostView].acceptsFirstResponder;
+}
+- (BOOL)becomeFirstResponder {
+  // The window is still changing its first responder, so the page takes over afterwards, unless something else did.
+  __weak WebContentsHostView* weak_self = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    WebContentsHostView* view = weak_self;
+    if (view && view.window.firstResponder == view) {
+      [view passFocusToPage];
+    }
+  });
+  return YES;
+}
+- (void)passFocusToPage {
+  ArcWebContents* contents __attribute__((objc_precise_lifetime)) = _hostedPage;
+  NSView* page = [contents renderWidgetHostView];
+  if (page.window && page.window == self.window) {
+    [self.window makeFirstResponder:page];
+  }
+  [contents focusPage];
+}
+@end
+
 @implementation ArcWebContents {
   base::WeakPtr<content::WebContents> _contents;
   std::unique_ptr<content::WebContents> _ownedContents;
@@ -634,6 +807,7 @@ uint64_t NextDiagnosticID() {
   BOOL _closing;
   int32_t _sessionIdentifier;
   ArcSessionID* _restorationSessionID;
+  WebContentsHostView* _hostView;
 }
 @synthesize title = _title, url = _url, selectedText = _selectedText, favicon = _favicon;
 @synthesize isLoading = _isLoading, loadProgress = _loadProgress, isReadyToDisplay = _isReadyToDisplay;
@@ -660,6 +834,7 @@ uint64_t NextDiagnosticID() {
     data->weak_wrapper = wrapper;
     // Renderer package: per-frame config (ad blocking, effects) before the first navigation.
     arc::InitializeRendererBridge(contents);
+    ArcUIWebContentsCreated(contents);
   }
   return wrapper;
 }
@@ -871,7 +1046,23 @@ uint64_t NextDiagnosticID() {
   if (view.hidden) {
     view.hidden = NO;
   }
-  return view;
+  if (!view) {
+    return nil;
+  }
+  if (!_hostView) {
+    _hostView = [[WebContentsHostView alloc] initWithContents:self];
+  }
+  [_hostView hostPageView:view];
+  return _hostView;
+}
+- (NSView*)renderWidgetHostView {
+  content::RenderWidgetHostView* view = _contents ? _contents->GetRenderWidgetHostView() : nullptr;
+  return view ? view->GetNativeView().GetNativeNSView() : nil;
+}
+- (void)focusPage {
+  if (_contents) {
+    _contents->Focus();
+  }
 }
 - (NSView*)createPaneHostView { return [[WebContentsPaneHostView alloc] initWithFrame:NSZeroRect]; }
 - (void)attachToPaneHostView:(NSView*)host {

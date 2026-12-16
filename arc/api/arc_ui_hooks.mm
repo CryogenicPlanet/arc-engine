@@ -1,9 +1,11 @@
 // Copyright 2026 ArcMod. Chrome invokes these only for --arcmod-host-app.
 #include "arc/browser/ui_hooks.h"
+#include "arc/browser/ui_notifications.h"
 
 #import "arc/api/arc_internal.h"
 #include "base/functional/bind.h"
 #include "net/base/auth.h"
+#include "chrome/browser/notifications/notification_platform_bridge.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
 
 @interface ArcWebContents (ActivateContentsHook)
@@ -39,5 +41,8 @@ __attribute__((constructor)) static void InstallArcHostUIHooks() {
         return arc::CreatePermissionPrompt(contents,
             static_cast<permissions::PermissionPrompt::Delegate*>(delegate));
       });
+  arcmod::GetNotificationBridgeHook() = base::BindRepeating(&arc::CreateNotificationPlatformBridge);
+  arcmod::GetShowHungRendererHook() = base::BindRepeating(&arc::ShowHungRendererDialog);
+  arcmod::GetHideHungRendererHook() = base::BindRepeating(&arc::HideHungRendererDialog);
   arcmod::GetLoginHandlerHook() = base::BindRepeating(&arc::CreateLoginHandler);
 }

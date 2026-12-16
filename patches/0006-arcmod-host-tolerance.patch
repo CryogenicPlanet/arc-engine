@@ -1,3 +1,32 @@
+diff --git a/chrome/browser/ui/extensions/extension_dialog_utils_views.cc b/chrome/browser/ui/extensions/extension_dialog_utils_views.cc
+index e59ca9ea38..40e291066c 100644
+--- a/chrome/browser/ui/extensions/extension_dialog_utils_views.cc
++++ b/chrome/browser/ui/extensions/extension_dialog_utils_views.cc
+@@ -10,6 +10,7 @@
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+ #include "components/constrained_window/constrained_window_views.h"
+ #include "content/public/browser/web_contents.h"
++#include "ui/base/base_window.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/bubble/bubble_dialog_model_host.h"
+ #include "ui/views/widget/widget.h"
+@@ -103,8 +104,15 @@ void ShowDialog(ExtensionsContainerViews* container,
+ 
+ void ShowDialog(BrowserWindowInterface* browser,
+                 std::unique_ptr<ui::DialogModel> dialog_model) {
++  // ArcMod: Arc's windows have no BrowserView to anchor to.
++  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
++  if (!browser_view) {
++    constrained_window::ShowBrowserModal(
++        std::move(dialog_model), browser->GetWindow()->GetNativeWindow());
++    return;
++  }
+   ToolbarButtonProvider* toolbar_button_provider =
+-      BrowserView::GetBrowserViewForBrowser(browser)->toolbar_button_provider();
++      browser_view->toolbar_button_provider();
+   CHECK(toolbar_button_provider);
+ 
+   views::BubbleAnchor anchor =
 diff --git a/chrome/browser/ui/read_anything/read_anything_side_panel_controller.cc b/chrome/browser/ui/read_anything/read_anything_side_panel_controller.cc
 index c5931f88fd..1780fff839 100644
 --- a/chrome/browser/ui/read_anything/read_anything_side_panel_controller.cc
@@ -22,6 +51,146 @@ index c5931f88fd..1780fff839 100644
        CHECK_IS_TEST();
      }
      return;  // IN-TEST
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index aaef65951a..96224ffe9f 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <optional>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
+@@ -891,7 +892,10 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+             tab, tab, tab.GetContents());
+   }
+ 
+-  if (!webui_browser::IsWebUIBrowserEnabled()) {
++  // ArcMod: Arc's app draws its own crashed-page screen. Chrome's needs a
++  // BrowserView, which a hosted browser doesn't have.
++  if (!webui_browser::IsWebUIBrowserEnabled() &&
++      !base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
+     sad_tab_helper_ = GetUserDataFactory().CreateInstance<SadTabHelper>(
+         tab, tab, tab.GetContents());
+   }
+diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browser/ui/views/bubble_anchor_util_views.cc
+index 97995fe36d..c8fcaad332 100644
+--- a/chrome/browser/ui/views/bubble_anchor_util_views.cc
++++ b/chrome/browser/ui/views/bubble_anchor_util_views.cc
+@@ -138,6 +138,11 @@ AnchorConfiguration GetPageInfoAnchorConfiguration(
+     }
+   }
+ 
++  // ArcMod: Arc's windows have no BrowserView; use GetPageInfoAnchorRect().
++  if (!browser_view) {
++    return {};
++  }
++
+   if (anchor == Anchor::kLocationBar && browser_view->GetIsFloatingType()) {
+     auto* frame_view = static_cast<PictureInPictureBrowserFrameView*>(
+         browser_view->browser_widget()->GetFrameView());
+@@ -280,6 +285,10 @@ gfx::Rect GetPageInfoAnchorRect(BrowserWindowInterface* browser) {
+         base::NotFatalUntil::M162);
+ 
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
++  if (!browser_view) {
++    tabs::TabInterface* tab = browser->GetActiveTabInterface();
++    return tab ? GetContentsTopLeadingRect(tab->GetContents()) : gfx::Rect();
++  }
+   // Get position in view (taking RTL UI into account).
+   int x_within_browser_view = browser_view->GetMirroredXInView(
+       bubble_anchor_util::kNoToolbarLeftOffset);
+diff --git a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
+index d3672a73a2..af9be1dd30 100644
+--- a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
++++ b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
+@@ -313,6 +313,39 @@ std::optional<ChooserDialogHost> DropFullscreenForChooserDialog(
+   return ChooserDialogHost{browser, contents, std::move(*fullscreen_blocker)};
+ }
+ 
++// Shows the chooser in a bubble at the top of the page.
++base::OnceClosure ShowAnchoredChooserBubble(
++    ChooserDialogHost host,
++    std::unique_ptr<permissions::ChooserController> controller) {
++  BrowserWindowInterface* browser = host.browser;
++
++  auto bubble = std::make_unique<ChooserBubbleUiViewDelegate>(
++      browser, host.contents, std::move(controller),
++      std::move(host.fullscreen_blocker));
++
++  bubble->UpdateAnchor(browser);
++
++  base::OnceClosure close_closure = bubble->MakeCloseClosure();
++  views::Widget* widget =
++      views::BubbleDialogDelegateView::CreateBubble(std::move(bubble));
++  widget->SetZOrderSublevel(ChromeWidgetSublevel::kSublevelSecurity);
++  widget->Show();
++
++  // If we're opening this device chooser dialog on a picture-in-picture window,
++  // then our widget is also always-on-top and needs to be tracked by the
++  // PictureInPictureOcclusionTracker so it can handle our widget occluding
++  // other widgets.
++  if (browser->GetType() == BrowserWindowInterface::Type::TYPE_FLOATING) {
++    PictureInPictureOcclusionTracker* tracker =
++        PictureInPictureWindowManager::GetInstance()->GetOcclusionTracker();
++    if (tracker) {
++      tracker->OnPictureInPictureWidgetOpened(widget);
++    }
++  }
++
++  return close_closure;
++}
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ base::OnceClosure ShowDeviceChooserDialogForExtension(
+     content::RenderFrameHost* owner,
+@@ -328,7 +361,8 @@ base::OnceClosure ShowDeviceChooserDialogForExtension(
+ 
+   auto* browser_view = BrowserView::GetBrowserViewForBrowser(host->browser);
+   if (!browser_view) {
+-    return base::DoNothing();
++    // ArcMod: Arc draws the window itself and has no toolbar to anchor to.
++    return ShowAnchoredChooserBubble(std::move(*host), std::move(controller));
+   }
+ 
+   // `GetExtensionsContainerViews` may return `nullptr`, for instance in
+@@ -386,33 +420,7 @@ base::OnceClosure ShowDeviceChooserDialog(
+   if (!host) {
+     return base::DoNothing();
+   }
+-  BrowserWindowInterface* browser = host->browser;
+-
+-  auto bubble = std::make_unique<ChooserBubbleUiViewDelegate>(
+-      browser, host->contents, std::move(controller),
+-      std::move(host->fullscreen_blocker));
+-
+-  bubble->UpdateAnchor(browser);
+-
+-  base::OnceClosure close_closure = bubble->MakeCloseClosure();
+-  views::Widget* widget =
+-      views::BubbleDialogDelegateView::CreateBubble(std::move(bubble));
+-  widget->SetZOrderSublevel(ChromeWidgetSublevel::kSublevelSecurity);
+-  widget->Show();
+-
+-  // If we're opening this device chooser dialog on a picture-in-picture window,
+-  // then our widget is also always-on-top and needs to be tracked by the
+-  // PictureInPictureOcclusionTracker so it can handle our widget occluding
+-  // other widgets.
+-  if (browser->GetType() == BrowserWindowInterface::Type::TYPE_FLOATING) {
+-    PictureInPictureOcclusionTracker* tracker =
+-        PictureInPictureWindowManager::GetInstance()->GetOcclusionTracker();
+-    if (tracker) {
+-      tracker->OnPictureInPictureWidgetOpened(widget);
+-    }
+-  }
+-
+-  return close_closure;
++  return ShowAnchoredChooserBubble(std::move(*host), std::move(controller));
+ }
+ 
+ }  // namespace chrome
 diff --git a/components/history/core/browser/history_types.cc b/components/history/core/browser/history_types.cc
 index dbb2f38493..c75c74ff54 100644
 --- a/components/history/core/browser/history_types.cc

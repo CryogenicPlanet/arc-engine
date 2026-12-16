@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..3e031fe9e5
+index 0000000000..44fefe5579
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,310 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -22,8 +22,11 @@ index 0000000000..3e031fe9e5
 +#include "base/no_destructor.h"
 +#include "base/memory/weak_ptr.h"
 +#include "net/base/auth.h"
++#include "ui/base/mojom/window_open_disposition.mojom.h"
 +
++class GURL;
 +class LoginHandler;
++class NotificationPlatformBridge;
 +class Profile;
 +namespace net {
 +class AuthChallengeInfo;
@@ -34,6 +37,7 @@ index 0000000000..3e031fe9e5
 +namespace content {
 +class JavaScriptDialogManager;
 +class NavigationThrottleRegistry;
++class RenderWidgetHost;
 +class VideoOverlayWindow;
 +class VideoPictureInPictureWindowController;
 +class WebContents;
@@ -74,6 +78,32 @@ index 0000000000..3e031fe9e5
 +inline SessionTabRestoreScopeHook& GetSessionTabRestoreScopeHook() {
 +  static base::NoDestructor<SessionTabRestoreScopeHook> hook;
 +  return *hook;
++}
++
++// Arc's app decides where a link or pop-up opens, then receives the new page
++// (webContents:decidePolicyForNavigationAction: and
++// webContents:didCreateNewWebContent:targetURL:disposition:).
++class LinkOpenHost {
++ public:
++  virtual ~LinkOpenHost() = default;
++  // Asked before anything opens. `from_window_open` is true for window.open()
++  // and target=_blank, false for a modified click. Returns the disposition to
++  // use instead; kIgnoreAction opens nothing.
++  virtual ui::mojom::WindowOpenDisposition DecideLink(
++      content::WebContents* source,
++      const GURL& url,
++      ui::mojom::WindowOpenDisposition disposition,
++      bool from_window_open) = 0;
++  // Held while Chrome inserts the page DecideLink allowed.
++  virtual base::ScopedClosureRunner WillOpenLink() = 0;
++  virtual void DidOpenLink(content::WebContents* source,
++                           content::WebContents* opened,
++                           const GURL& url,
++                           ui::mojom::WindowOpenDisposition disposition) = 0;
++};
++inline LinkOpenHost*& GetLinkOpenHost() {
++  static LinkOpenHost* host = nullptr;
++  return host;
 +}
 +
 +// Adds ArcCore's navigation throttles (synchronous navigation policy from Arc's app) to every navigation.
@@ -214,6 +244,31 @@ index 0000000000..3e031fe9e5
 +  return *hook;
 +}
 +
++// Website notifications shown by Arc's app instead of Chrome's own service.
++using NotificationBridgeHook =
++    base::RepeatingCallback<std::unique_ptr<NotificationPlatformBridge>()>;
++inline NotificationBridgeHook& GetNotificationBridgeHook() {
++  static base::NoDestructor<NotificationBridgeHook> hook;
++  return *hook;
++}
++
++// "Page unresponsive" shown by Arc's app. Both return true if the app has it.
++using ShowHungRendererHook =
++    base::RepeatingCallback<bool(content::WebContents*,
++                                 content::RenderWidgetHost*,
++                                 base::RepeatingClosure restart_monitor)>;
++inline ShowHungRendererHook& GetShowHungRendererHook() {
++  static base::NoDestructor<ShowHungRendererHook> hook;
++  return *hook;
++}
++using HideHungRendererHook =
++    base::RepeatingCallback<bool(content::WebContents*,
++                                 content::RenderWidgetHost*)>;
++inline HideHungRendererHook& GetHideHungRendererHook() {
++  static base::NoDestructor<HideHungRendererHook> hook;
++  return *hook;
++}
++
 +// HTTP auth prompts shown by Arc's app. When set, it handles every prompt.
 +// |auth_required_callback| is content::LoginDelegate::LoginAuthRequiredCallback.
 +using LoginHandlerHook = base::RepeatingCallback<std::unique_ptr<LoginHandler>(
@@ -259,8 +314,36 @@ index 0000000000..3e031fe9e5
 +}  // namespace arcmod
 +
 +#endif  // CHROME_BROWSER_ARCMOD_ARCMOD_HOOKS_H_
+diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
+index f0c512664f..87afc34856 100644
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/browser_process_impl.h"
+ 
++#include "chrome/browser/arcmod/arcmod_hooks.h"
++
+ #include <stddef.h>
+ #include <stdio.h>
+ 
+@@ -1829,7 +1831,13 @@ void BrowserProcessImpl::CreateIconManager() {
+ 
+ void BrowserProcessImpl::CreateNotificationPlatformBridge() {
+   CHECK(!notification_bridge_, base::NotFatalUntil::M162);
+-  notification_bridge_ = NotificationPlatformBridge::Create();
++  // ArcMod: Arc's app shows notifications when it hosts the engine.
++  if (const auto& hook = arcmod::GetNotificationBridgeHook();
++      hook && base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    notification_bridge_ = hook.Run();
++  } else {
++    notification_bridge_ = NotificationPlatformBridge::Create();
++  }
+   created_notification_bridge_ = true;
+ }
+ 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 2437a87460..1353008908 100644
+index 2437a87460..15cec708ce 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,8 @@
@@ -272,20 +355,22 @@ index 2437a87460..1353008908 100644
  #include <algorithm>
  #include <iterator>
  #include <map>
-@@ -3106,6 +3108,12 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+@@ -3106,6 +3108,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
  void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
      base::CommandLine* command_line,
      int child_process_id) {
 +  // ArcMod: renderers of an Arc-hosted engine run Arc's frame agent.
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
-+      command_line->GetSwitchValueASCII(switches::kProcessType) ==
-+          switches::kRendererProcess) {
++  // The GPU process skips the same debugging aid as the browser process.
++  if (const std::string type =
++          command_line->GetSwitchValueASCII(switches::kProcessType);
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      (type == switches::kRendererProcess || type == switches::kGpuProcess)) {
 +    command_line->AppendSwitch("arcmod-host-app");
 +  }
    crash_keys::AppendStringAnnotationsCommandLineSwitch(command_line);
  #if BUILDFLAG(IS_MAC)
    std::unique_ptr<metrics::ClientInfo> client_info =
-@@ -5809,6 +5817,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5809,6 +5819,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -296,7 +381,7 @@ index 2437a87460..1353008908 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7730,6 +7742,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7730,6 +7744,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {
@@ -533,7 +618,7 @@ index 9afc7ce950..3d8fe2eaae 100644
        web_contents(), profile, original_profile, save_address_bubble_type,
        !GetPersonalDataManager().address_data_manager().GetProfiles().empty(),
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index f36f7bd328..76165435d6 100644
+index f36f7bd328..49d49f336a 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -4,8 +4,12 @@
@@ -549,7 +634,140 @@ index f36f7bd328..76165435d6 100644
  #include "base/metrics/histogram_macros.h"
  #include "base/notimplemented.h"
  #include "base/trace_event/trace_event.h"
-@@ -817,6 +821,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -129,6 +133,21 @@ DEFINE_USER_DATA(BrowserWebContentsDelegate);
+ 
+ namespace {
+ 
++// ArcMod: the dispositions that open a page next to the source, in a tab or a
++// window of its own.
++bool OpensNewPage(ui::mojom::WindowOpenDisposition disposition) {
++  switch (disposition) {
++    case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
++    case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
++    case ui::mojom::WindowOpenDisposition::kNewPopup:
++    case ui::mojom::WindowOpenDisposition::kNewWindow:
++    case ui::mojom::WindowOpenDisposition::kNewSplitView:
++      return true;
++    default:
++      return false;
++  }
++}
++
+ const extensions::Extension* GetExtensionForOrigin(
+     Profile* profile,
+     const GURL& security_origin) {
+@@ -603,6 +622,50 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     const content::OpenURLParams& params,
+     base::OnceCallback<void(content::NavigationHandle&)>
+         navigation_handle_callback) {
++  // ArcMod: ask Arc's app where a clicked link opens, and hand it the new page.
++  // Arc's own menus choose the destination themselves.
++  arcmod::LinkOpenHost* const host = arcmod::GetLinkOpenHost();
++  if (host && source && params.is_renderer_initiated &&
++      !params.started_from_context_menu &&
++      browser_->GetType() != BrowserWindowInterface::Type::TYPE_DEVTOOLS &&
++      OpensNewPage(params.disposition)) {
++    const base::WeakPtr<content::WebContents> weak_source =
++        source->GetWeakPtr();
++    const base::WeakPtr<BrowserWebContentsDelegate> weak_this =
++        weak_factory_.GetWeakPtr();
++    content::OpenURLParams decided = params;
++    decided.disposition = host->DecideLink(
++        source, params.url, params.disposition, /*from_window_open=*/false);
++    // The app runs arbitrary code in its answer.
++    if (!weak_this || !weak_source ||
++        decided.disposition ==
++            ui::mojom::WindowOpenDisposition::kIgnoreAction) {
++      return nullptr;
++    }
++    base::WeakPtr<content::WebContents> opened;
++    {
++      base::ScopedClosureRunner opening = host->WillOpenLink();
++      content::WebContents* contents = OpenURLFromTabWithoutHost(
++          source, decided, std::move(navigation_handle_callback));
++      if (contents && contents != source) {
++        opened = contents->GetWeakPtr();
++      }
++    }
++    if (weak_source && opened) {
++      host->DidOpenLink(weak_source.get(), opened.get(), decided.url,
++                        decided.disposition);
++    }
++    return opened.get();
++  }
++  return OpenURLFromTabWithoutHost(source, params,
++                                   std::move(navigation_handle_callback));
++}
++
++content::WebContents* BrowserWebContentsDelegate::OpenURLFromTabWithoutHost(
++    content::WebContents* source,
++    const content::OpenURLParams& params,
++    base::OnceCallback<void(content::NavigationHandle&)>
++        navigation_handle_callback) {
+   TRACE_EVENT1("navigation", "BrowserWebContentsDelegate::OpenURLFromTab",
+                "source", source);
+ #if DCHECK_IS_ON()
+@@ -724,6 +787,59 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+     const blink::mojom::WindowFeatures& window_features,
+     bool user_gesture,
+     bool* was_blocked) {
++  // ArcMod: the same for window.open() and target=_blank, whose page exists
++  // already. `source` is null or the opener.
++  arcmod::LinkOpenHost* const host = arcmod::GetLinkOpenHost();
++  if (host && source && OpensNewPage(disposition)) {
++    const base::WeakPtr<content::WebContents> weak_source =
++        source->GetWeakPtr();
++    const base::WeakPtr<BrowserWebContentsDelegate> weak_this =
++        weak_factory_.GetWeakPtr();
++    disposition = host->DecideLink(source, target_url, disposition,
++                                   /*from_window_open=*/true);
++    if (!weak_this || !weak_source ||
++        disposition == ui::mojom::WindowOpenDisposition::kIgnoreAction) {
++      return nullptr;
++    }
++    if (disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) {
++      content::OpenURLParams params(target_url, content::Referrer(),
++                                    disposition, ui::PAGE_TRANSITION_LINK,
++                                    /*is_renderer_initiated=*/true);
++      params.initiator_origin =
++          source->GetPrimaryMainFrame()->GetLastCommittedOrigin();
++      params.user_gesture = user_gesture;
++      source->OpenURL(params, /*navigation_handle_callback=*/{});
++      return nullptr;
++    }
++    base::WeakPtr<content::WebContents> opened;
++    {
++      base::ScopedClosureRunner opening = host->WillOpenLink();
++      content::WebContents* contents = AddNewContentsWithoutHost(
++          source, std::move(new_contents), target_url, disposition,
++          window_features, user_gesture, was_blocked);
++      if (contents) {
++        opened = contents->GetWeakPtr();
++      }
++    }
++    if (weak_source && opened) {
++      host->DidOpenLink(weak_source.get(), opened.get(), target_url,
++                        disposition);
++    }
++    return opened.get();
++  }
++  return AddNewContentsWithoutHost(source, std::move(new_contents), target_url,
++                                   disposition, window_features, user_gesture,
++                                   was_blocked);
++}
++
++content::WebContents* BrowserWebContentsDelegate::AddNewContentsWithoutHost(
++    content::WebContents* source,
++    std::unique_ptr<content::WebContents> new_contents,
++    const GURL& target_url,
++    ui::mojom::WindowOpenDisposition disposition,
++    const blink::mojom::WindowFeatures& window_features,
++    bool user_gesture,
++    bool* was_blocked) {
+   // Handle a window.open() split tab request. The renderer chooses a tab or
+   // popup disposition as the fallback, and the browser decides whether to
+   // create the split. The renderer doesn't send the request if the user's
+@@ -817,6 +933,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
  
  void BrowserWebContentsDelegate::ActivateContents(
      content::WebContents* contents) {
@@ -562,7 +780,7 @@ index f36f7bd328..76165435d6 100644
    // A WebContents can ask to activate after it's been removed from the
    // TabStripModel. See https://crbug.com/40679349
    int index = browser_->GetTabStripModel()->GetIndexOfWebContents(contents);
-@@ -842,6 +852,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
+@@ -842,6 +964,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
  }
  
  void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
@@ -593,7 +811,7 @@ index f36f7bd328..76165435d6 100644
    unload_controller_->CloseContents(source);
  }
  
-@@ -942,6 +976,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
+@@ -942,6 +1088,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
      content::WebContents* web_contents,
      bool proceed,
      bool* proceed_to_fire_unload) {
@@ -622,7 +840,7 @@ index f36f7bd328..76165435d6 100644
    unload_controller_->BeforeUnloadFired(web_contents, proceed,
                                          proceed_to_fire_unload);
  }
-@@ -1182,6 +1238,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
+@@ -1182,6 +1350,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
  content::JavaScriptDialogManager*
  BrowserWebContentsDelegate::GetJavaScriptDialogManager(
      content::WebContents* source) {
@@ -718,6 +936,41 @@ index f3becfac76..7791e5389e 100644
    return std::make_unique<LoginHandlerViews>(auth_info, web_contents,
                                               std::move(auth_required_callback));
  }
+diff --git a/chrome/browser/ui/views/tab_dialogs_views.cc b/chrome/browser/ui/views/tab_dialogs_views.cc
+index f6acba8642..a7dd97a294 100644
+--- a/chrome/browser/ui/views/tab_dialogs_views.cc
++++ b/chrome/browser/ui/views/tab_dialogs_views.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ 
+ #include "build/build_config.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/ui/views/hung_renderer_view.h"
+ #include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
+ #include "content/public/browser/web_contents.h"
+@@ -40,12 +41,22 @@ gfx::NativeView TabDialogsViews::GetDialogParentView() const {
+ void TabDialogsViews::ShowHungRendererDialog(
+     content::RenderWidgetHost* render_widget_host,
+     base::RepeatingClosure hang_monitor_restarter) {
++  // ArcMod: shown by Arc's app.
++  if (const auto& hook = arcmod::GetShowHungRendererHook();
++      hook && hook.Run(web_contents_, render_widget_host,
++                       hang_monitor_restarter)) {
++    return;
++  }
+   HungRendererDialogView::Show(web_contents_, render_widget_host,
+                                std::move(hang_monitor_restarter));
+ }
+ 
+ void TabDialogsViews::HideHungRendererDialog(
+     content::RenderWidgetHost* render_widget_host) {
++  if (const auto& hook = arcmod::GetHideHungRendererHook();
++      hook && hook.Run(web_contents_, render_widget_host)) {
++    return;
++  }
+   HungRendererDialogView::Hide(web_contents_, render_widget_host);
+ }
+ 
 diff --git a/third_party/crashpad/crashpad/client/annotation.cc b/third_party/crashpad/crashpad/client/annotation.cc
 index 59dc15da4a..d421cac588 100644
 --- a/third_party/crashpad/crashpad/client/annotation.cc

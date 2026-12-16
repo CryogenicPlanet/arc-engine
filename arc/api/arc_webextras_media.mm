@@ -308,7 +308,6 @@ void ArcMediaObserver::MediaSessionPositionChanged(const std::optional<media_ses
 @end
 @implementation PiPNSView
 @synthesize resizeHandler = _resizeHandler;
-- (BOOL)isFlipped { return YES; }
 - (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; if (_resizeHandler) { _resizeHandler(self.bounds.size); } }
 - (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; if (_resizeHandler) { _resizeHandler(self.bounds.size); } }
 - (void)setFrameSize:(NSSize)size {
@@ -326,10 +325,14 @@ class ArcVideoOverlay final : public content::VideoOverlayWindow,
   explicit ArcVideoOverlay(content::VideoPictureInPictureWindowController* controller)
       : controller_(controller), owner_([ArcWebContents wrapperForWebContents:controller->GetWebContents()]) {
     session_ = objc_getAssociatedObject(owner_, @selector(nativeMediaSession));
-    view_ = [[PiPNSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 180)];
+    // Arc's PIPWindowContent makes this view larger than its window and fits the picture with a scale in the layer's
+    // sublayerTransform, from the bottom-left corner: so AppKit's own backing layer (its anchor point is the origin;
+    // a plain CALayer's is the center) in an unflipped view.
+    view_ = [[PiPNSView alloc] initWithFrame:NSZeroRect];
     view_.wantsLayer = YES;
-    view_.layer = [CALayer layer];
+    // The tree's layer starts empty and grows with its parent, so the view gets its size afterwards.
     display_tree_ = std::make_unique<ui::DisplayCALayerTree>(view_.layer);
+    [view_ setFrameSize:NSMakeSize(320, 180)];
     compositor_ = std::make_unique<ui::RecyclableCompositorMac>(content::GetContextFactory());
     compositor_->widget()->SetNSView(this);
     surface_layer_ = std::make_unique<ui::LayerSurface>();
