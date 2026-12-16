@@ -183,6 +183,14 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   args.push_back("--arcmod-host-app");
   args.push_back("--no-startup-window");
   args.push_back("--no-first-run");
+  // Non-Chrome-branded builds apply testing/variations/fieldtrial_testing_config.json by default,
+  // enabling hundreds of unshipped Chrome bot experiments (including PreemptiveSodaDownload, which
+  // downloads ~455 MB of SODA speech models on launch and pegs the main thread in component-updater
+  // observer callbacks). Match official Chrome / stock Arc by disabling the test-only config unless
+  // explicitly requested.
+  if (!HasSwitch(args, "enable-field-trial-config")) {
+    args.push_back("--disable-field-trial-config");
+  }
   // Chrome's code-sign clone protects Chrome's own updater; Arc's app has none.
   AppendFeatures(args, "disable-features", "MacAppCodeSignClone,MacAppCodeSignCloneRenameAsBundle");
   // Arc's engine doesn't expose FedCM (web-features golden), and its account chooser is a views dialog
