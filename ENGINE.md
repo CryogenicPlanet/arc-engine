@@ -157,7 +157,8 @@ builds ArcMod (`--validation`, `--source <abs path>`).
 - `sync-chromium.sh`: gclient sync of `refs/tags/<ver>` with no history, hooks on, `-j16`, then reapplies
   `patches/*.patch`. Main repo is a single ~3 MB/s stream from Google; deps go in parallel. About 35 min on this Wi-Fi.
 - `build-babysit.sh` builds `out/Base`. Args: release, non-component, `symbol_level=1`, arm64,
-  `proprietary_codecs`, `ffmpeg_branding="Chrome"`. It checks first: Xcode, Metal toolchain (auto-installs),
+  `proprietary_codecs`, `ffmpeg_branding="Chrome"`, `enable_widevine` (Chromium has it on only in Google-branded
+  builds, and without it no DRM video plays; Chromium downloads the module itself). It checks first: Xcode, Metal toolchain (auto-installs),
   SDK floor, ≥80 GB disk, file-descriptor limit, gn gen. Then it retries known failures with incremental resume.
   - First full build: about 80 min of compiling at `-j14` with `nice 10`. Peak 35 GB RAM system-wide (about 5–10 GB
     from the build itself), no swap.

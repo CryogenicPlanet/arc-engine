@@ -42,7 +42,7 @@ cd arc-engine
 ./build-babysit.sh    # out/Base, with preflight checks and retries for known failures
 
 cd chromium/src
-gn gen out/Release --args='is_debug=false dcheck_always_on=false symbol_level=1 target_cpu="arm64" proprietary_codecs=true ffmpeg_branding="Chrome" enable_nacl=false'
+gn gen out/Release --args='is_debug=false dcheck_always_on=false symbol_level=1 target_cpu="arm64" proprietary_codecs=true ffmpeg_branding="Chrome" enable_widevine=true enable_nacl=false'
 autoninja -C out/Release chrome
 ```
 
