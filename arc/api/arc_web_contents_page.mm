@@ -279,8 +279,11 @@ BrowserWindowInterface* BrowserFor(content::WebContents* contents) {
   return contents ? ArcNSString(contents->GetContentsMimeType()) : @"";
 }
 
+// nil while the renderer runs, as in Arc's engine (ArcCore 1.168 0x419d3f0). Arc's app reads any status as "the web
+// content process crashed" and then refuses to run JavaScript in the page, AppleScript's execute javascript included.
 - (ArcErrorStatus*)errorStatus {
   content::WebContents* contents = [self webContents];
+  if (contents && contents->GetCrashedStatus() == base::TERMINATION_STATUS_STILL_RUNNING) { return nil; }
   const PageErrorStatus status{
       contents ? static_cast<int32_t>(contents->GetCrashedStatus()) : 0,
       contents ? contents->GetCrashedErrorCode() : 0};

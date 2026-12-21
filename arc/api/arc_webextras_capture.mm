@@ -94,14 +94,17 @@ ARC_EXPORT @interface ArcWebContentsThumbnailsGenerator : NSObject
 - (BOOL)requestThumbnail:(NSError**)error;
 - (void)thumbnailChanged:(const gfx::ImageSkia&)image __attribute__((objc_direct));
 @end
-// Watches the tab's visibility for the generator: Arc's engine delivers a thumbnail when a tab is hidden.
+// Watches the tab's visibility for the generator: Arc's engine delivers a thumbnail when a tab stops being visible,
+// whether it's hidden or its window is covered (occluded).
 class ThumbnailVisibilityWatcher : public content::WebContentsObserver {
  public:
   ThumbnailVisibilityWatcher(content::WebContents* contents, base::RepeatingClosure hidden)
       : content::WebContentsObserver(contents), hidden_(std::move(hidden)), last_(contents->GetVisibility()) {}
   void OnVisibilityChanged(content::Visibility visibility) override {
+    // Covered after being on screen, or hidden after being on screen or covered.
     const bool became_hidden =
-        visibility == content::Visibility::HIDDEN && last_ != content::Visibility::HIDDEN;
+        visibility != last_ && visibility != content::Visibility::VISIBLE &&
+        (last_ == content::Visibility::VISIBLE || visibility == content::Visibility::HIDDEN);
     last_ = visibility;
     if (became_hidden) hidden_.Run();
   }

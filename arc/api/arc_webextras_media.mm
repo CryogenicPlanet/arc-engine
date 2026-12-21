@@ -140,6 +140,7 @@ ARC_EXPORT @interface ArcWebContentsMediaSession : NSObject
   __weak id<ArcMediaDelegate> _delegate;
   std::unique_ptr<ArcMediaObserver> _observer;
   uint64_t _sessionState;
+  // Not yet sent: Arc's engine delivers the first camera and microphone states, zeros included.
   uint64_t _cameraState;
   uint64_t _microphoneState;
   BOOL _pipDestroyed;
@@ -148,6 +149,8 @@ ARC_EXPORT @interface ArcWebContentsMediaSession : NSObject
 - (instancetype)initWithArcWebContents:(ArcWebContents*)owner {
   if ((self = [super init])) {
     _owner = owner;
+    _cameraState = UINT64_MAX;
+    _microphoneState = UINT64_MAX;
     _sessionState = 3;
     objc_setAssociatedObject(owner, @selector(nativeMediaSession), self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     arcmod::GetVideoOverlayWindowHook() = base::BindRepeating(&arc::CreateVideoOverlayWindow);
