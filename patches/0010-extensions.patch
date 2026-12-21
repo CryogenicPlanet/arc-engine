@@ -1,8 +1,85 @@
 diff --git a/chrome/browser/extensions/api/messaging/launch_context_posix.cc b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
-index 686da41336..c887ecfeb9 100644
+index 686da41336..6444f81e2b 100644
 --- a/chrome/browser/extensions/api/messaging/launch_context_posix.cc
 +++ b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
-@@ -49,6 +49,23 @@ base::FilePath LaunchContext::FindManifest(const std::string& host_name,
+@@ -4,16 +4,23 @@
+ 
+ #include "chrome/browser/extensions/api/messaging/launch_context.h"
+ 
++#include <signal.h>
++#include <sys/wait.h>
++
+ #include <memory>
+ #include <utility>
+ 
+ #include "base/command_line.h"
++#include "base/containers/flat_set.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_file.h"
+ #include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "base/path_service.h"
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/process/launch.h"
++#include "base/synchronization/lock.h"
++#include "base/threading/platform_thread.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/extensions/api/messaging/native_messaging_logging.h"
+@@ -35,6 +42,52 @@ base::FilePath FindManifestInDir(int dir_key, const std::string& host_name) {
+   return base::FilePath();
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++bool IsArcHost() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app");
++}
++
++// ArcMod: hosts that macOS killed the moment ArcMod started them. Some of
++// Apple's hosts, such as iCloud Passwords' helper, only accept browsers Apple
++// lists, and a re-signed app is never one of them. Starting the host again only
++// adds a crash report each time an extension reconnects, so it isn't started
++// again until ArcMod restarts.
++base::Lock& RefusedHostsLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++base::flat_set<base::FilePath>& RefusedHosts() {
++  static base::NoDestructor<base::flat_set<base::FilePath>> hosts;
++  return *hosts;
++}
++
++// The kernel kills a host it won't let ArcMod start before the host runs any
++// code, so a short look right after starting it is enough. The look leaves any
++// other exit for Chromium to collect as usual (WNOWAIT): collecting it here
++// would free its process ID while Chromium still holds the process.
++bool WasRefusedAtLaunch(const base::Process& process) {
++  for (int i = 0; i < 10; ++i) {
++    siginfo_t info = {};
++    if (HANDLE_EINTR(waitid(P_PID, static_cast<id_t>(process.Pid()), &info,
++                            WEXITED | WNOHANG | WNOWAIT)) != 0) {
++      return false;
++    }
++    if (info.si_pid == 0) {
++      base::PlatformThread::Sleep(base::Milliseconds(5));
++      continue;
++    }
++    if (info.si_code != CLD_KILLED || info.si_status != SIGKILL) {
++      return false;
++    }
++    // Refused: collect it now, since no one else will.
++    HANDLE_EINTR(waitpid(process.Pid(), nullptr, 0));
++    return true;
++  }
++  return false;
++}
++#endif
++
+ }  // namespace
+ 
+ // static
+@@ -49,6 +102,23 @@ base::FilePath LaunchContext::FindManifest(const std::string& host_name,
      result = FindManifestInDir(chrome::DIR_NATIVE_MESSAGING, host_name);
    }
  
@@ -26,6 +103,41 @@ index 686da41336..c887ecfeb9 100644
    if (result.empty()) {
      error_message = "Can't find native messaging host " + host_name;
    }
+@@ -85,6 +155,17 @@ std::optional<LaunchContext::ProcessState> LaunchContext::LaunchNativeProcess(
+ 
+   options.current_directory = command_line.GetProgram().DirName();
+ 
++#if BUILDFLAG(IS_MAC)
++  if (IsArcHost()) {
++    base::AutoLock lock(RefusedHostsLock());
++    if (RefusedHosts().contains(command_line.GetProgram())) {
++      NM_LOG(ERROR) << "macOS doesn't let ArcMod start "
++                    << command_line.GetProgram();
++      return std::nullopt;
++    }
++  }
++#endif
++
+ #if BUILDFLAG(IS_LINUX)
+   // Don't use no_new_privs mode, e.g. in case the host needs to use sudo.
+   options.allow_new_privs = true;
+@@ -103,6 +184,16 @@ std::optional<LaunchContext::ProcessState> LaunchContext::LaunchNativeProcess(
+   }
+   VLOG(1) << "Launched native messaging host. PID: " << local_process.Pid();
+ 
++#if BUILDFLAG(IS_MAC)
++  if (IsArcHost() && WasRefusedAtLaunch(local_process)) {
++    NM_LOG(ERROR) << "macOS stopped " << command_line.GetProgram()
++                  << " as ArcMod started it; it won't be started again";
++    base::AutoLock lock(RefusedHostsLock());
++    RefusedHosts().insert(command_line.GetProgram());
++    return std::nullopt;
++  }
++#endif
++
+   // We will not be reading from the write pipe, nor writing from the read pipe.
+   write_pipe_read_fd.reset();
+   read_pipe_write_fd.reset();
 diff --git a/chrome/browser/extensions/chrome_extension_system.cc b/chrome/browser/extensions/chrome_extension_system.cc
 index 53e2ad0e84..9f1fd7ec26 100644
 --- a/chrome/browser/extensions/chrome_extension_system.cc

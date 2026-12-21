@@ -17,6 +17,8 @@ namespace ui { class MenuModel; }
 void ArcUIWebContentsCreated(content::WebContents* contents);
 
 namespace arc {
+// Shows the app the infobars a page already had before the app took it on.
+void ShowWaitingInfoBars(content::WebContents* contents);
 bool ShowHungRendererDialog(content::WebContents* contents, content::RenderWidgetHost* widget,
                             base::RepeatingClosure restarter);
 bool HideHungRendererDialog(content::WebContents* contents, content::RenderWidgetHost* widget);

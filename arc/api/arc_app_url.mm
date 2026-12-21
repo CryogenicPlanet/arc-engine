@@ -11,6 +11,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/storage_partition.h"
+#include "net/http/http_util.h"
 #include "net/base/net_errors.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/url_util.h"
@@ -239,7 +240,10 @@ static ArcURLLoadCancellationToken* LoadURL(const ArcAppURLLoadSnapshot& snapsho
   constexpr std::array<const char*, 4> methods = {"GET", "HEAD", "POST", "PUT"};
   request->method = methods[snapshot.method <= 3 ? snapshot.method : 0];
   for (const auto& [name, value] : snapshot.headers) {
-    request->headers.SetHeader(name, value);
+    // SetHeader is fatal for a header that isn't valid.
+    if (net::HttpUtil::IsValidHeaderName(name) && net::HttpUtil::IsValidHeaderValue(value)) {
+      request->headers.SetHeader(name, value);
+    }
   }
   if (snapshot.cache_policy == 1) request->load_flags = net::LOAD_BYPASS_CACHE;
   if (!snapshot.follow_redirects) request->redirect_mode = network::mojom::RedirectMode::kManual;

@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..44fefe5579
+index 0000000000..9ceab34ceb
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,340 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -21,6 +21,7 @@ index 0000000000..44fefe5579
 +#include "base/functional/callback_helpers.h"
 +#include "base/no_destructor.h"
 +#include "base/memory/weak_ptr.h"
++#include "content/public/browser/page_navigator.h"
 +#include "net/base/auth.h"
 +#include "ui/base/mojom/window_open_disposition.mojom.h"
 +
@@ -86,10 +87,16 @@ index 0000000000..44fefe5579
 +class LinkOpenHost {
 + public:
 +  virtual ~LinkOpenHost() = default;
++  // What the app answered. `answer` is the app's own number, to give back with
++  // the new page.
++  struct Decision {
++    ui::mojom::WindowOpenDisposition disposition;
++    int64_t answer = 0;
++  };
 +  // Asked before anything opens. `from_window_open` is true for window.open()
-+  // and target=_blank, false for a modified click. Returns the disposition to
-+  // use instead; kIgnoreAction opens nothing.
-+  virtual ui::mojom::WindowOpenDisposition DecideLink(
++  // and target=_blank, false for a modified click and for the page menu.
++  // Returns the disposition to use instead; kIgnoreAction opens nothing.
++  virtual Decision DecideLink(
 +      content::WebContents* source,
 +      const GURL& url,
 +      ui::mojom::WindowOpenDisposition disposition,
@@ -99,8 +106,29 @@ index 0000000000..44fefe5579
 +  virtual void DidOpenLink(content::WebContents* source,
 +                           content::WebContents* opened,
 +                           const GURL& url,
-+                           ui::mojom::WindowOpenDisposition disposition) = 0;
++                           const Decision& decision) = 0;
++  // Opens a link from the page menu in one of Arc's own places, which Chrome
++  // has no disposition for.
++  enum class Place { kSplitView, kLittleArc };
++  virtual void OpenIn(Place place,
++                      content::WebContents* source,
++                      const content::OpenURLParams& params) = 0;
++  // The incognito profile to open a window in. Chromium keeps one for up to a
++  // second after its last window closed; that one can't be used anymore, so it
++  // is replaced.
++  virtual Profile* GetIncognitoProfile(Profile* profile) = 0;
++  // Has the app open one of its own windows showing `url`, an incognito one if
++  // `profile` is off the record. Returns null if the app didn't open one. An
++  // extension's windows.create() uses it.
++  virtual BrowserWindowInterface* OpenWindow(Profile* profile,
++                                             const GURL& url) = 0;
++  // Closes one of the app's windows the way its close button does, so that the
++  // app knows first. Returns false if Chrome drew the window itself.
++  virtual bool CloseWindow(BrowserWindowInterface* browser) = 0;
 +};
++// "Open Link in Little Arc" in the page menu. Arc's engine uses this number,
++// and Chrome doesn't.
++inline constexpr int kOpenLinkInLittleArcCommand = 53249;
 +inline LinkOpenHost*& GetLinkOpenHost() {
 +  static LinkOpenHost* host = nullptr;
 +  return host;
@@ -224,8 +252,10 @@ index 0000000000..44fefe5579
 +}
 +
 +// DevTools frontends shown by Arc's app instead of a Chrome window. Called by
-+// DevToolsWindow::Show; Chrome then runs the toggle action and returns.
-+using DevToolsShowHook = base::RepeatingCallback<void(
++// DevToolsWindow::Show. When it returns true, Chrome runs the toggle action and
++// returns; when there is no inspected page (a service worker), Chrome shows
++// its own window.
++using DevToolsShowHook = base::RepeatingCallback<bool(
 +    content::WebContents* inspected,
 +    content::WebContents* frontend,
 +    bool docked)>;
@@ -395,7 +425,7 @@ index 2437a87460..15cec708ce 100644
  }
  
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
-index 998985a64a..645ae94138 100644
+index 998985a64a..7bdd6b187b 100644
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
 @@ -4,6 +4,8 @@
@@ -407,14 +437,15 @@ index 998985a64a..645ae94138 100644
  #include <algorithm>
  #include <memory>
  #include <set>
-@@ -1118,6 +1120,14 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+@@ -1118,6 +1120,15 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
      return;
    }
  
 +  // ArcMod: Arc's app hosts the DevTools frontend; no Chrome window or modal
 +  // dialog manager.
-+  if (const auto& hook = arcmod::GetDevToolsShowHook(); !hook.is_null()) {
-+    hook.Run(GetInspectedWebContents(), main_web_contents_, is_docked_);
++  if (const auto& hook = arcmod::GetDevToolsShowHook();
++      !hook.is_null() &&
++      hook.Run(GetInspectedWebContents(), main_web_contents_, is_docked_)) {
 +    DoAction(action);
 +    return;
 +  }
@@ -493,6 +524,225 @@ index aabe403010..963b38df65 100644
      std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();
      if (query_info_.group_id.value() == -1) {
        if (group.has_value()) {
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index 06739fb174..1aa80f5fe6 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -15,9 +15,11 @@
+ 
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "base/types/expected.h"
+ #include "base/types/optional_util.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_util.h"
+@@ -38,6 +40,7 @@
+ #include "chrome/browser/web_applications/web_app_helpers.h"
+ #include "components/sessions/core/session_id.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/web_contents.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/mojom/api_permission_id.mojom-shared.h"
+ #include "extensions/common/permissions/permissions_data.h"
+@@ -59,7 +62,9 @@
+ #include "chrome/browser/web_applications/web_app_filter.h"
+ #include "chrome/browser/web_applications/web_app_provider.h"
+ #include "chrome/browser/web_applications/web_app_registrar.h"
++#include "chrome/common/webui_url_constants.h"
+ #include "components/webapps/isolated_web_apps/scheme.h"
++#include "url/url_constants.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -559,10 +564,16 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+     return RespondNow(Error(std::move(error)));
+   }
+ 
++  // ArcMod: a closing incognito profile is about to be destroyed.
++  if (arcmod::GetLinkOpenHost() && calling_profile->ShutdownStarted()) {
++    return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
++  }
+   Profile* window_profile =
+-      incognito_result == windows_util::IncognitoResult::kIncognito
+-          ? calling_profile->GetPrimaryOTRProfile(/*create_if_needed=*/true)
+-          : calling_profile;
++      incognito_result != windows_util::IncognitoResult::kIncognito
++          ? calling_profile
++      : arcmod::GetLinkOpenHost()
++          ? arcmod::GetLinkOpenHost()->GetIncognitoProfile(calling_profile)
++          : calling_profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+ 
+   if (!IsValidStateForWindowsCreateFunction(
+           base::OptionalToPtr(create_data_))) {
+@@ -652,6 +663,20 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+       BrowserWindowInterface::CreationStatus::kOk) {
+     return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
+   }
++  // ArcMod: a normal window is one of Arc's. Pop-ups stay Chrome's, because
++  // they have a size and no sidebar.
++  if (arcmod::GetLinkOpenHost() &&
++      window_type == BrowserWindowInterface::TYPE_NORMAL &&
++      !isolated_web_app_url_info_.has_value() && !is_locked_fullscreen &&
++      !set_self_as_opener_) {
++    base::WeakPtr<Profile> weak_profile = window_profile->GetWeakPtr();
++    if (auto response = OpenArcWindow(window_profile)) {
++      return RespondNow(std::move(*response));
++    }
++    if (!weak_profile) {
++      return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
++    }
++  }
+   BrowserWindowCreateParams create_params(window_type, *window_profile,
+                                           user_gesture());
+ 
+@@ -731,6 +756,107 @@ void WindowsCreateFunction::OnBrowserWindowCreatedAsynchronously(
+ }
+ #endif
+ 
++std::optional<ExtensionFunction::ResponseValue>
++WindowsCreateFunction::OpenArcWindow(Profile* profile) {
++  BrowserWindowInterface* const previous =
++      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
++  base::WeakPtr<BrowserWindowInterface> weak_previous =
++      previous ? previous->GetWeakPtr() : nullptr;
++  const bool moves_tab = create_data_ && create_data_->tab_id;
++  // Arc's window always starts with a page. A moved tab replaces this one.
++  const GURL first_url = !urls_.empty() ? urls_[0]
++                         : moves_tab    ? GURL(url::kAboutBlankURL)
++                                        : GURL(chrome::kChromeUINewTabURL);
++  BrowserWindowInterface* const new_window =
++      arcmod::GetLinkOpenHost()->OpenWindow(profile, first_url);
++  if (!new_window) {
++    return std::nullopt;
++  }
++  base::WeakPtr<BrowserWindowInterface> weak_window = new_window->GetWeakPtr();
++  TabListInterface* const tab_list = TabListInterface::From(new_window);
++  CHECK(tab_list);
++
++  for (size_t i = 1; i < urls_.size(); ++i) {
++    NavigateParams params(new_window, urls_[i], ui::PAGE_TRANSITION_LINK);
++    params.disposition =
++        ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
++    Navigate(&params);
++  }
++  if (moves_tab) {
++    // The app hears about the moved tab while it moves, and may close its
++    // first page or the window then, so hold only weak references across it.
++    base::WeakPtr<content::WebContents> first =
++        tab_list->GetTabCount() > 0
++            ? tab_list->GetTab(0)->GetContents()->GetWeakPtr()
++            : nullptr;
++    std::string error;
++    const int index = tabs_util::MoveTabToWindow(
++        this, *create_data_->tab_id, new_window, /*new_index=*/-1,
++        /*allow_other_window_types=*/true, &error);
++    if (!weak_window || weak_window->IsDeleteScheduled()) {
++      return Error(ExtensionTabUtil::kNoCurrentWindowError);
++    }
++    if (index < 0) {
++      new_window->GetWindow()->Close();
++      return Error(std::move(error));
++    }
++    // With addresses as well, the first of those stays in front.
++    if (urls_.empty() && index < tab_list->GetTabCount()) {
++      tab_list->ActivateTab(tab_list->GetTab(index)->GetHandle());
++    }
++    if (urls_.empty() && first) {
++      // After the app has been told about the moved tab. If its only page
++      // closes before that, it opens another one.
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::WeakPtr<content::WebContents> page) {
++                if (page) {
++                  page->ClosePage();
++                }
++              },
++              first));
++    }
++  }
++
++  ui::BaseWindow* const window = new_window->GetWindow();
++  if (create_data_ && (create_data_->left || create_data_->top ||
++                       create_data_->width || create_data_->height)) {
++    gfx::Rect bounds = window->GetBounds();
++    // Run() already checked that these bounds are valid.
++    if (SetWindowBounds(*create_data_, bounds).empty()) {
++      window->SetBounds(bounds);
++    }
++  }
++  if (create_data_ && create_data_->state == windows::WindowState::kMinimized) {
++    window->Minimize();
++  } else if (create_data_ &&
++             create_data_->state == windows::WindowState::kMaximized) {
++    window->Maximize();
++  } else if (create_data_ &&
++             create_data_->state == windows::WindowState::kFullscreen) {
++    if (auto* controller = BrowserExtensionWindowController::From(new_window)) {
++      controller->SetFullscreenMode(true, extension()->url());
++    }
++  }
++  // The app brings its new window to the front.
++  if (create_data_ && create_data_->focused && !*create_data_->focused &&
++      weak_previous) {
++    weak_previous->GetWindow()->Show();
++    weak_previous->GetWindow()->Activate();
++  }
++  if (!weak_window || weak_window->IsDeleteScheduled()) {
++    return Error(ExtensionTabUtil::kNoCurrentWindowError);
++  }
++  if (profile->IsOffTheRecord() && !browser_context()->IsOffTheRecord() &&
++      !include_incognito_information()) {
++    return WithArguments(base::Value());
++  }
++  return WithArguments(ExtensionTabUtil::CreateWindowValueForExtension(
++      *new_window, extension(), WindowController::kPopulateTabs,
++      source_context_type()));
++}
++
+ ExtensionFunction::ResponseValue WindowsCreateFunction::OnBrowserWindowCreated(
+     BrowserWindowInterface* new_window) {
+   if (!new_window) {
+@@ -1260,6 +1386,12 @@ ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {
+   if (tab_list && !tab_list->IsThisTabListEditable()) {
+     return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
+   }
++  // ArcMod: Arc's app closes its own windows.
++  if (arcmod::GetLinkOpenHost() &&
++      arcmod::GetLinkOpenHost()->CloseWindow(
++          window_controller->GetBrowserWindowInterface())) {
++    return RespondNow(NoArguments());
++  }
+   window_controller->window()->Close();  // nocheck
+   return RespondNow(NoArguments());
+ }
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.h b/chrome/browser/extensions/api/tabs/windows_api.h
+index 01b97ee53e..0b32be2919 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.h
++++ b/chrome/browser/extensions/api/tabs/windows_api.h
+@@ -23,6 +23,7 @@
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ class BrowserWindowInterface;
++class Profile;
+ class SessionID;
+ 
+ namespace gfx {
+@@ -72,6 +73,10 @@ class WindowsCreateFunction : public ExtensionFunction {
+   void OnBrowserWindowCreatedAsynchronously(BrowserWindowInterface* new_window);
+ #endif
+ 
++  // ArcMod: opens one of Arc's own windows. Returns no value if the app didn't
++  // open one; then a Chrome window is used.
++  std::optional<ResponseValue> OpenArcWindow(Profile* profile);
++
+   // Handles post-creation window initialization. `new_window` is the newly-
+   // created browser window.
+   // Returns the response to pass back to the extension.
 diff --git a/chrome/browser/extensions/extension_install_prompt.cc b/chrome/browser/extensions/extension_install_prompt.cc
 index cc38a6456a..f2e1221fc1 100644
 --- a/chrome/browser/extensions/extension_install_prompt.cc
@@ -530,7 +780,7 @@ index cc38a6456a..f2e1221fc1 100644
               std::move(custom_permissions), GetDefaultShowDialogCallback());
  }
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 91501be296..0243219c88 100644
+index 91501be296..98f65a4439 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
 @@ -4,6 +4,8 @@
@@ -554,6 +804,16 @@ index 91501be296..0243219c88 100644
    tab_object.split_view_id = -1;
    if (tab_interface) {
      std::optional<split_tabs::SplitTabId> split = tab_interface->GetSplit();
+@@ -1034,7 +1041,8 @@ ExtensionTabUtil::GetAllActiveWebContentsForContext(
+         if (browser_profile == profile ||
+             browser_profile == incognito_profile) {
+           TabListInterface* tab_list = TabListInterface::From(browser);
+-          if (tab_list) {
++          // ArcMod: an Arc window can have no tabs.
++          if (tab_list && tab_list->GetActiveTab()) {
+             content::WebContents* tab_contents =
+                 tab_list->GetActiveTab()->GetContents();
+             CHECK(tab_contents);
 diff --git a/chrome/browser/permissions/chrome_permissions_client.cc b/chrome/browser/permissions/chrome_permissions_client.cc
 index fee3e45e9e..2d2d1e4b96 100644
 --- a/chrome/browser/permissions/chrome_permissions_client.cc
@@ -618,7 +878,7 @@ index 9afc7ce950..3d8fe2eaae 100644
        web_contents(), profile, original_profile, save_address_bubble_type,
        !GetPersonalDataManager().address_data_manager().GetProfiles().empty(),
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index f36f7bd328..49d49f336a 100644
+index f36f7bd328..8670b4f41d 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -4,8 +4,12 @@
@@ -634,7 +894,7 @@ index f36f7bd328..49d49f336a 100644
  #include "base/metrics/histogram_macros.h"
  #include "base/notimplemented.h"
  #include "base/trace_event/trace_event.h"
-@@ -129,6 +133,21 @@ DEFINE_USER_DATA(BrowserWebContentsDelegate);
+@@ -129,6 +133,22 @@ DEFINE_USER_DATA(BrowserWebContentsDelegate);
  
  namespace {
  
@@ -647,6 +907,7 @@ index f36f7bd328..49d49f336a 100644
 +    case ui::mojom::WindowOpenDisposition::kNewPopup:
 +    case ui::mojom::WindowOpenDisposition::kNewWindow:
 +    case ui::mojom::WindowOpenDisposition::kNewSplitView:
++    case ui::mojom::WindowOpenDisposition::kOffTheRecord:
 +      return true;
 +    default:
 +      return false;
@@ -656,15 +917,16 @@ index f36f7bd328..49d49f336a 100644
  const extensions::Extension* GetExtensionForOrigin(
      Profile* profile,
      const GURL& security_origin) {
-@@ -603,6 +622,50 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+@@ -603,6 +623,51 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
      const content::OpenURLParams& params,
      base::OnceCallback<void(content::NavigationHandle&)>
          navigation_handle_callback) {
-+  // ArcMod: ask Arc's app where a clicked link opens, and hand it the new page.
-+  // Arc's own menus choose the destination themselves.
++  // ArcMod: ask Arc's app where a link from a page or its menu opens, and hand
++  // it the new page. Without this, "Open Link in New Window" makes a Chrome
++  // window.
 +  arcmod::LinkOpenHost* const host = arcmod::GetLinkOpenHost();
-+  if (host && source && params.is_renderer_initiated &&
-+      !params.started_from_context_menu &&
++  if (host && source &&
++      (params.is_renderer_initiated || params.started_from_context_menu) &&
 +      browser_->GetType() != BrowserWindowInterface::Type::TYPE_DEVTOOLS &&
 +      OpensNewPage(params.disposition)) {
 +    const base::WeakPtr<content::WebContents> weak_source =
@@ -672,8 +934,9 @@ index f36f7bd328..49d49f336a 100644
 +    const base::WeakPtr<BrowserWebContentsDelegate> weak_this =
 +        weak_factory_.GetWeakPtr();
 +    content::OpenURLParams decided = params;
-+    decided.disposition = host->DecideLink(
++    const arcmod::LinkOpenHost::Decision decision = host->DecideLink(
 +        source, params.url, params.disposition, /*from_window_open=*/false);
++    decided.disposition = decision.disposition;
 +    // The app runs arbitrary code in its answer.
 +    if (!weak_this || !weak_source ||
 +        decided.disposition ==
@@ -690,8 +953,7 @@ index f36f7bd328..49d49f336a 100644
 +      }
 +    }
 +    if (weak_source && opened) {
-+      host->DidOpenLink(weak_source.get(), opened.get(), decided.url,
-+                        decided.disposition);
++      host->DidOpenLink(weak_source.get(), opened.get(), decided.url, decision);
 +    }
 +    return opened.get();
 +  }
@@ -707,7 +969,7 @@ index f36f7bd328..49d49f336a 100644
    TRACE_EVENT1("navigation", "BrowserWebContentsDelegate::OpenURLFromTab",
                 "source", source);
  #if DCHECK_IS_ON()
-@@ -724,6 +787,59 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -724,6 +789,59 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      const blink::mojom::WindowFeatures& window_features,
      bool user_gesture,
      bool* was_blocked) {
@@ -719,8 +981,9 @@ index f36f7bd328..49d49f336a 100644
 +        source->GetWeakPtr();
 +    const base::WeakPtr<BrowserWebContentsDelegate> weak_this =
 +        weak_factory_.GetWeakPtr();
-+    disposition = host->DecideLink(source, target_url, disposition,
-+                                   /*from_window_open=*/true);
++    const arcmod::LinkOpenHost::Decision decision = host->DecideLink(
++        source, target_url, disposition, /*from_window_open=*/true);
++    disposition = decision.disposition;
 +    if (!weak_this || !weak_source ||
 +        disposition == ui::mojom::WindowOpenDisposition::kIgnoreAction) {
 +      return nullptr;
@@ -746,8 +1009,7 @@ index f36f7bd328..49d49f336a 100644
 +      }
 +    }
 +    if (weak_source && opened) {
-+      host->DidOpenLink(weak_source.get(), opened.get(), target_url,
-+                        disposition);
++      host->DidOpenLink(weak_source.get(), opened.get(), target_url, decision);
 +    }
 +    return opened.get();
 +  }
@@ -767,7 +1029,7 @@ index f36f7bd328..49d49f336a 100644
    // Handle a window.open() split tab request. The renderer chooses a tab or
    // popup disposition as the fallback, and the browser decides whether to
    // create the split. The renderer doesn't send the request if the user's
-@@ -817,6 +933,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -817,6 +935,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
  
  void BrowserWebContentsDelegate::ActivateContents(
      content::WebContents* contents) {
@@ -780,7 +1042,7 @@ index f36f7bd328..49d49f336a 100644
    // A WebContents can ask to activate after it's been removed from the
    // TabStripModel. See https://crbug.com/40679349
    int index = browser_->GetTabStripModel()->GetIndexOfWebContents(contents);
-@@ -842,6 +964,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
+@@ -842,6 +966,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
  }
  
  void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
@@ -811,7 +1073,7 @@ index f36f7bd328..49d49f336a 100644
    unload_controller_->CloseContents(source);
  }
  
-@@ -942,6 +1088,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
+@@ -942,6 +1090,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
      content::WebContents* web_contents,
      bool proceed,
      bool* proceed_to_fire_unload) {
@@ -840,7 +1102,7 @@ index f36f7bd328..49d49f336a 100644
    unload_controller_->BeforeUnloadFired(web_contents, proceed,
                                          proceed_to_fire_unload);
  }
-@@ -1182,6 +1350,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
+@@ -1182,6 +1352,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
  content::JavaScriptDialogManager*
  BrowserWebContentsDelegate::GetJavaScriptDialogManager(
      content::WebContents* source) {

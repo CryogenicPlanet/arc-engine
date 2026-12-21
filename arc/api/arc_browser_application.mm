@@ -202,9 +202,17 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   // Arc's engine doesn't expose FedCM (web-features golden), and its account chooser is a views dialog
   // that needs a BrowserView, which Arc's windows don't have.
   AppendFeatures(args, "disable-features", "FedCm");
+  // The "use HTTP?" dialog is a views dialog for Chrome's window. Without it, Chromium asks the same question on a
+  // full page, as it did in earlier versions.
+  AppendFeatures(args, "disable-features", "HttpsFirstDialogUi");
+  // The new tab page's footer lives in a BrowserView, and the page CHECKs for it.
+  AppendFeatures(args, "disable-features", "NtpFooter");
   // The app keeps running with no windows and opens the next one in the same profile (getBrowserContext:type:), so
   // Chromium mustn't unload a profile when its last window closes; the app crashes if it's gone.
   AppendFeatures(args, "disable-features", "DestroyProfileOnBrowserClose");
+  // To save memory, Chromium unloads tabs in the background. By default on a Mac it swaps in a new page object, and the
+  // app's wrapper is left with a dead one: the tab stays blank and can't reload. This keeps the same object.
+  AppendFeatures(args, "enable-features", "WebContentsDiscard");
   // Match Arc's own ArcCore FieldTrialTestingConfig disables (plus unused page-content extraction):
   // stops LiveCaption/SODA component observer churn on launch, Chrome-only UI features (Glic/Lens/
   // ContextualCueing/PageInfo), and background Google service probes that Arc never uses.

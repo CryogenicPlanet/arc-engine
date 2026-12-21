@@ -1,3 +1,377 @@
+diff --git a/base/check.cc b/base/check.cc
+index f935dbad04..5d20d78f30 100644
+--- a/base/check.cc
++++ b/base/check.cc
+@@ -60,14 +60,9 @@ constexpr char kCheckFailureMessageSeparator[] =
+     ;
+ 
+ LogSeverity GetDumpSeverity() {
+-#if defined(OFFICIAL_BUILD)
++  // ArcMod: people use our other builds too, so report and carry on as official
++  // builds do.
+   return DCHECK_IS_ON() ? LOGGING_DCHECK : LOGGING_ERROR;
+-#else
+-  // Crash outside official builds (outside user-facing builds) to detect
+-  // invariant violations early in release-build testing like fuzzing, etc.
+-  // These should eventually be migrated to fatal CHECKs.
+-  return LOGGING_FATAL;
+-#endif
+ }
+ 
+ LogSeverity GetNotFatalUntilSeverity(base::NotFatalUntil fatal_milestone) {
+diff --git a/base/check_is_test.h b/base/check_is_test.h
+index 8bc5981f98..4f02441948 100644
+--- a/base/check_is_test.h
++++ b/base/check_is_test.h
+@@ -51,8 +51,11 @@ namespace base::internal {
+ BASE_EXPORT bool get_is_test_impl();
+ }  // namespace base::internal
+ 
++// ArcMod: Arc's app draws the browser's windows, so code that expects a Chrome
++// window can land on paths Chrome only takes in tests. Write a crash report and
++// carry on (these paths return early) instead of killing the browser.
+ #define CHECK_IS_TEST(...) \
+-  CHECK(base::internal::get_is_test_impl() __VA_OPT__(, ) __VA_ARGS__)
++  CHECK(base::internal::get_is_test_impl(), base::NotFatalUntil::M212)
+ 
+ // In special cases, code should not execute in a test.
+ #define CHECK_IS_NOT_TEST(...) \
+diff --git a/chrome/browser/download/download_crx_util.cc b/chrome/browser/download/download_crx_util.cc
+index d6c2c8d29f..da5647544d 100644
+--- a/chrome/browser/download/download_crx_util.cc
++++ b/chrome/browser/download/download_crx_util.cc
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "components/download/public/common/download_item.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/download_item_utils.h"
+ #include "extensions/browser/crx_installer.h"
+@@ -30,6 +31,7 @@
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "ui/base/base_window.h"
+ #endif
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+@@ -81,7 +83,15 @@ std::unique_ptr<ExtensionInstallPrompt> CreateExtensionInstallPrompt(
+ #endif
+     }
+     TabListInterface* tab_list = TabListInterface::From(browser);
+-    web_contents = tab_list->GetActiveTab()->GetContents();
++    // ArcMod: an Arc window can have no tabs.
++    tabs::TabInterface* const active_tab = tab_list->GetActiveTab();
++    if (!active_tab) {
++      return std::make_unique<ExtensionInstallPrompt>(
++          profile, browser->GetWindow()->GetNativeWindow(),
++          std::make_unique<extensions::InstallPromptData>(
++              extensions::InstallPromptData::UNSET_PROMPT_TYPE));
++    }
++    web_contents = active_tab->GetContents();
+   }
+   return std::make_unique<ExtensionInstallPrompt>(
+       web_contents, std::make_unique<extensions::InstallPromptData>(
+diff --git a/chrome/browser/extensions/api/extension_action/extension_action_api.cc b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+index 6a06fde237..ccbf9ccc0f 100644
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -122,8 +122,13 @@ BrowserWindowInterface* FindActiveBrowserWindow(Profile& profile,
+ bool HasPopupOnActiveTab(BrowserWindowInterface& browser,
+                          content::BrowserContext* browser_context,
+                          const Extension& extension) {
+-  content::WebContents* web_contents =
+-      TabListInterface::From(&browser)->GetActiveTab()->GetContents();
++  // ArcMod: an Arc window can have no tabs.
++  tabs::TabInterface* const active_tab =
++      TabListInterface::From(&browser)->GetActiveTab();
++  if (!active_tab) {
++    return false;
++  }
++  content::WebContents* web_contents = active_tab->GetContents();
+   ExtensionAction* extension_action =
+       ExtensionActionManager::Get(browser_context)
+           ->GetExtensionAction(extension);
+diff --git a/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc b/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc
+index 50819b4a88..f981bda5b1 100644
+--- a/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc
++++ b/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc
+@@ -198,9 +198,12 @@ void NewTabPageFeaturePromoHelper::MaybeTriggerAutomaticCustomizeChromePromo(
+     content::WebContents* web_contents) {
+ #if !BUILDFLAG(IS_ANDROID)
+   auto* browser_interface = webui::GetBrowserWindowInterface(web_contents);
+-  if (!browser_interface || SidePanelUI::From(browser_interface)
+-                                ->IsSidePanelEntryShowing(SidePanelEntryKey(
+-                                    SidePanelEntryId::kCustomizeChrome))) {
++  // ArcMod: Arc's windows have no side panel.
++  auto* side_panel_ui =
++      browser_interface ? SidePanelUI::From(browser_interface) : nullptr;
++  if (!side_panel_ui ||
++      side_panel_ui->IsSidePanelEntryShowing(
++          SidePanelEntryKey(SidePanelEntryId::kCustomizeChrome))) {
+     return;
+   }
+ 
+diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+index 7d1974430b..20f879e235 100644
+--- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
++++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/glic/public/glic_keyed_service.h"
+ #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+ #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
+@@ -358,8 +359,11 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
+                                  CanDiscardResult::kProtected);
+   }
+ 
+-  if (is_proactive_or_suggested &&
+-      page_node->GetNotificationPermissionStatus() ==
++  // Arc keeps chat and mail tabs open in the background without Chromium's
++  // pinned state, and unloading one stops its messages.
++  const bool keeps_notifying =
++      is_proactive_or_suggested || arcmod::GetLinkOpenHost();
++  if (keeps_notifying && page_node->GetNotificationPermissionStatus() ==
+           blink::mojom::PermissionStatus::GRANTED) {
+     add_reason_and_update_result(CannotDiscardReason::kNotificationsEnabled,
+                                  CanDiscardResult::kProtected);
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 70d13eabe6..9a6ae0d5ab 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/apps/app_service/app_service_proxy.h"
+ #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+ #include "chrome/browser/apps/app_service/browser_app_launcher.h"
+@@ -789,6 +790,11 @@ int CollapseCommandsForUMA(int id) {
+   CHECK(!ContextMenuMatcher::IsExtensionsCustomCommandId(id),
+         base::NotFatalUntil::M163);
+ 
++  // ArcMod: a command missing from the maps above ends the browser.
++  if (id == arcmod::kOpenLinkInLittleArcCommand) {
++    return IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW;
++  }
++
+   if (id >= IDC_CONTENT_CONTEXT_PROTOCOL_HANDLER_FIRST &&
+       id <= IDC_CONTENT_CONTEXT_PROTOCOL_HANDLER_LAST) {
+     return IDC_CONTENT_CONTEXT_PROTOCOL_HANDLER_FIRST;
+@@ -833,6 +839,7 @@ bool IsCommandForOpenLink(int id) {
+          id == IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD ||
+          id == IDC_CONTENT_CONTEXT_OPENLINK_ISOLATED ||
+          id == IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW ||
++         id == arcmod::kOpenLinkInLittleArcCommand ||
+          (id >= IDC_OPEN_LINK_IN_PROFILE_FIRST &&
+           id <= IDC_OPEN_LINK_IN_PROFILE_LAST);
+ }
+@@ -2096,6 +2103,11 @@ void RenderViewContextMenu::AppendLinkItems() {
+         menu_model_.SetElementIdentifierAt(command_index,
+                                            kOpenLinkInSplitMenuItem);
+       }
++      // ArcMod: the same item, in the same place, as in Arc's engine.
++      if (arcmod::GetLinkOpenHost()) {
++        menu_model_.AddItem(arcmod::kOpenLinkInLittleArcCommand,
++                            u"Open Link in Little Arc");
++      }
+     }
+ #endif
+ 
+@@ -2141,8 +2153,10 @@ void RenderViewContextMenu::AppendLinkItems() {
+     // ChromeOS supports multiple profiles, but only one can be open at a time.
+ #if !BUILDFLAG(IS_CHROMEOS)
+     // g_browser_process->profile_manager() is null during unit tests.
++    // ArcMod: Arc's engine doesn't offer its other profiles here, and Chrome
++    // would open its own window for one.
+     if (g_browser_process->profile_manager() &&
+-        !GetProfile()->IsOffTheRecord()) {
++        !GetProfile()->IsOffTheRecord() && !arcmod::GetLinkOpenHost()) {
+       ProfileManager* profile_manager = g_browser_process->profile_manager();
+       // Find all regular profiles other than the current one which have at
+       // least one open window.
+@@ -2972,6 +2986,10 @@ void RenderViewContextMenu::AppendTranslateItem() {
+ 
+ void RenderViewContextMenu::AppendTranslateOrPartialTranslateItem() {
+ #if !BUILDFLAG(IS_CHROMEOS)
++  // ArcMod: Arc offers translation for the whole page only.
++  if (arcmod::GetLinkOpenHost()) {
++    return;
++  }
+   if (search::DefaultSearchProviderIsGoogle(GetProfile())) {
+     // If the target language isn't supported in partial translation, fall
+     // back to showing the full page translate menu item. Partial translate
+@@ -2997,6 +3015,10 @@ void RenderViewContextMenu::AppendMediaRouterItem() {
+ }
+ 
+ void RenderViewContextMenu::AppendReadAnythingItem() {
++  // ArcMod: reading mode needs Chrome's side panel, which Arc doesn't have.
++  if (arcmod::GetLinkOpenHost()) {
++    return;
++  }
+   if (menu_model_.GetIndexOfCommandId(IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE)
+           .has_value()) {
+     return;
+@@ -3692,6 +3714,7 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+       return navigation_allowed && params_.link_url.is_valid() &&
+              IsOpenLinkAllowedByDlp(params_.link_url);
+ 
++    case arcmod::kOpenLinkInLittleArcCommand:
+     case IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW:
+       return navigation_allowed && params_.link_url.is_valid() &&
+              params_.link_url.IsStandard() &&
+@@ -4092,6 +4115,9 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+       OpenLinkInSplitView();
+ #endif  // !BUILDFLAG(IS_ANDROID)
+       break;
++    case arcmod::kOpenLinkInLittleArcCommand:
++      OpenLinkInArc(arcmod::LinkOpenHost::Place::kLittleArc);
++      break;
+     case IDC_CONTENT_CONTEXT_SAVELINKAS:
+       CheckSupervisedUserURLFilterAndSaveLinkAs();
+       break;
+@@ -4892,6 +4918,10 @@ bool RenderViewContextMenu::IsPrintPreviewEnabled() const {
+ }
+ 
+ bool RenderViewContextMenu::IsQRCodeGeneratorEnabled() const {
++  // ArcMod: the QR code shows in a bubble on Chrome's toolbar.
++  if (arcmod::GetLinkOpenHost()) {
++    return false;
++  }
+   if (!GetBrowser() || !GetProfile()) {
+     return false;
+   }
+@@ -6296,7 +6326,26 @@ void RenderViewContextMenu::ShowClipboardHistoryMenu(int event_flags) {
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+ #if !BUILDFLAG(IS_ANDROID)
++void RenderViewContextMenu::OpenLinkInArc(
++    arcmod::LinkOpenHost::Place place) {
++  arcmod::LinkOpenHost* const host = arcmod::GetLinkOpenHost();
++  if (!host) {
++    return;
++  }
++  host->OpenIn(place, source_web_contents_,
++               GetOpenURLParamsWithExtraHeaders(
++                   params_.link_url, params_.frame_url, params_.frame_origin,
++                   ui::mojom::WindowOpenDisposition::kNewForegroundTab,
++                   ui::PAGE_TRANSITION_LINK,
++                   /*extra_headers=*/std::string(),
++                   /*started_from_context_menu=*/true));
++}
++
+ void RenderViewContextMenu::OpenLinkInSplitView() {
++  if (arcmod::GetLinkOpenHost()) {
++    OpenLinkInArc(arcmod::LinkOpenHost::Place::kSplitView);
++    return;
++  }
+   BrowserWindowInterface* const browser = GetBrowser();
+   CHECK(browser);
+   CHECK(browser->GetType() == BrowserWindowInterface::TYPE_NORMAL);
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+index c306d7d723..7ffff14034 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+@@ -17,6 +17,7 @@
+ #include "base/scoped_observation.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/ui/autofill/autofill_context_menu_manager.h"
+ #include "chrome/common/chrome_render_frame.mojom.h"
+ #include "components/compose/buildflags.h"
+@@ -561,6 +562,8 @@ class RenderViewContextMenu
+   // then the tab that wasn't the source of the link will be navigated to the
+   // link instead.
+   void OpenLinkInSplitView();
++  // ArcMod: see arcmod::LinkOpenHost::OpenIn.
++  void OpenLinkInArc(arcmod::LinkOpenHost::Place place);
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+   // The destination URL to use if the user tries to search for or navigate to
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+index 9c46985bfe..92226f690c 100644
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -297,6 +297,14 @@ bool IsLockedForOnTask(BrowserWindowInterface* browser) {
+ }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++// ArcMod: Arc's windows have no side panel.
++void ShowSidePanelFromMenu(BrowserWindowInterface* browser,
++                           SidePanelEntryId entry) {
++  if (auto* const side_panel_ui = SidePanelUI::From(browser)) {
++    side_panel_ui->Show(entry, SidePanelOpenTrigger::kAppMenu);
++  }
++}
++
+ }  // namespace
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+@@ -1305,8 +1313,7 @@ void BrowserCommandController::HandleCommandWithDisposition(
+           features::kSkillsAndExtensionsAppMenu);
+       break;
+     case IDC_SHOW_BOOKMARK_SIDE_PANEL:
+-      SidePanelUI::From(browser_)->Show(SidePanelEntryId::kBookmarks,
+-                                        SidePanelOpenTrigger::kAppMenu);
++      ShowSidePanelFromMenu(browser_, SidePanelEntryId::kBookmarks);
+       break;
+     case IDC_SHOW_APP_MENU:
+       base::RecordAction(base::UserMetricsAction("Accel_Show_App_Menu"));
+@@ -1319,19 +1326,16 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       ShowHistory(webui::GetBrowserForOpeningWebUi(browser_));
+       break;
+     case IDC_SHOW_HISTORY_CLUSTERS_SIDE_PANEL:
+-      SidePanelUI::From(browser_)->Show(SidePanelEntryId::kHistoryClusters,
+-                                        SidePanelOpenTrigger::kAppMenu);
++      ShowSidePanelFromMenu(browser_, SidePanelEntryId::kHistoryClusters);
+       break;
+     case IDC_SHOW_TABS_FROM_OTHER_DEVICES_SIDE_PANEL:
+-      SidePanelUI::From(browser_)->Show(SidePanelEntryId::kTabsFromOtherDevices,
+-                                        SidePanelOpenTrigger::kAppMenu);
++      ShowSidePanelFromMenu(browser_, SidePanelEntryId::kTabsFromOtherDevices);
+       break;
+     case IDC_SHOW_DOWNLOADS:
+       ShowDownloads(webui::GetBrowserForOpeningWebUi(browser_));
+       break;
+     case IDC_SHOW_COMMENTS_SIDE_PANEL:
+-      SidePanelUI::From(browser_)->Show(SidePanelEntryId::kComments,
+-                                        SidePanelOpenTrigger::kAppMenu);
++      ShowSidePanelFromMenu(browser_, SidePanelEntryId::kComments);
+       break;
+     case IDC_MANAGE_EXTENSIONS:
+     case IDC_SAFETY_HUB_MANAGE_EXTENSIONS:
+@@ -1571,8 +1575,7 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       break;
+ 
+     case IDC_READING_LIST_MENU_SHOW_UI:
+-      SidePanelUI::From(browser_)->Show(SidePanelEntryId::kReadingList,
+-                                        SidePanelOpenTrigger::kAppMenu);
++      ShowSidePanelFromMenu(browser_, SidePanelEntryId::kReadingList);
+       break;
+ 
+     case IDC_SHOW_READING_MODE: {
+diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
+index 99a8ccd83b..76951b6a20 100644
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -2175,7 +2175,10 @@ void MoveTabsToReadLater(BrowserWindowInterface* browser,
+ #if !BUILDFLAG(IS_ANDROID)
+   if (toast_features::IsEnabled(toast_features::kReadingListToast)) {
+     // Don't show the reading list toast if the side panel is visible.
+-    if (SidePanelUI::From(browser)->IsSidePanelEntryShowing(
++    // ArcMod: Arc's windows have no side panel.
++    auto* const side_panel_ui = SidePanelUI::From(browser);
++    if (side_panel_ui &&
++        side_panel_ui->IsSidePanelEntryShowing(
+             SidePanelEntryKey(SidePanelEntryId::kReadingList))) {
+       return;
+     }
 diff --git a/chrome/browser/ui/extensions/extension_dialog_utils_views.cc b/chrome/browser/ui/extensions/extension_dialog_utils_views.cc
 index e59ca9ea38..40e291066c 100644
 --- a/chrome/browser/ui/extensions/extension_dialog_utils_views.cc
@@ -51,6 +425,105 @@ index c5931f88fd..1780fff839 100644
        CHECK_IS_TEST();
      }
      return;  // IN-TEST
+diff --git a/chrome/browser/ui/side_panel/side_panel_action_callback.cc b/chrome/browser/ui/side_panel/side_panel_action_callback.cc
+index a749b790ea..796420f9e8 100644
+--- a/chrome/browser/ui/side_panel/side_panel_action_callback.cc
++++ b/chrome/browser/ui/side_panel/side_panel_action_callback.cc
+@@ -33,7 +33,10 @@ actions::ActionItem::InvokeActionCallback CreateToggleSidePanelActionCallback(
+         CHECK_LE(open_trigger, SidePanelOpenTrigger::kMaxValue);
+ // TODO(crbug.com/489780669): Temporarily disabled until a coordinator is made.
+ #if !BUILDFLAG(IS_ANDROID)
+-        SidePanelUI::From(bwi)->Toggle(key, open_trigger);
++        // ArcMod: Arc's windows have no side panel.
++        if (auto* const side_panel_ui = SidePanelUI::From(bwi)) {
++          side_panel_ui->Toggle(key, open_trigger);
++        }
+ #endif
+       },
+       key, bwi);
+diff --git a/chrome/browser/ui/tabs/tab_dialog_manager.cc b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+index 86bcb24ee0..3802b0705e 100644
+--- a/chrome/browser/ui/tabs/tab_dialog_manager.cc
++++ b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+@@ -117,9 +117,18 @@ gfx::Rect GetModalDialogBounds(views::Widget* widget,
+   gfx::Rect dialog_bounds(position, size);
+ 
+   if (widget->is_top_level() && SupportsGlobalScreenCoordinates()) {
++    auto* const browser_elements =
++        BrowserElementsViews::From(host_browser_window);
+     views::Widget* const host_widget =
+-        BrowserElementsViews::From(host_browser_window)
+-            ->GetPrimaryWindowWidget();
++        browser_elements ? browser_elements->GetPrimaryWindowWidget() : nullptr;
++    if (!host_widget) {
++      // ArcMod: Arc's windows aren't views widgets. The position is relative to
++      // the page, so place the dialog over the page on screen.
++      dialog_bounds.Offset(tab_interface->GetContents()
++                               ->GetContainerBounds()
++                               .OffsetFromOrigin());
++      return dialog_bounds;
++    }
+     gfx::Rect dialog_screen_bounds =
+         dialog_bounds +
+         host_widget->GetClientAreaBoundsInScreen().OffsetFromOrigin();
+@@ -314,14 +323,25 @@ std::unique_ptr<views::Widget> TabDialogManager::CreateTabScopedDialog(
+   CHECK_EQ(ui::mojom::ModalType::kChild, delegate->GetModalType(),
+            base::NotFatalUntil::M162);
+   views::Widget* host = GetHostWidget();
+-  CHECK(host);
++  gfx::NativeView parent;
++  if (host) {
++    parent = host->GetNativeView();
++  } else {
++    // ArcMod: Arc's windows aren't views widgets, so parent the dialog to the
++    // page, like Chrome's other web-modal dialogs.
++    web_modal::WebContentsModalDialogHost* const modal_host =
++        tab_interface_->GetBrowserWindowInterface()
++            ->GetWebContentsModalDialogHostForTab(tab_interface_);
++    CHECK(modal_host);
++    parent = modal_host->GetHostView();
++  }
+ 
+   if (base::FeatureList::IsEnabled(features::kTabModalUsesDesktopWidget)) {
+     delegate->set_use_desktop_widget_override(true);
+   }
+ 
+   return base::WrapUnique(views::DialogDelegate::CreateDialogWidget(
+-      delegate, gfx::NativeWindow(), host->GetNativeView()));
++      delegate, gfx::NativeWindow(), parent));
+ }
+ 
+ void TabDialogManager::ShowDialog(views::Widget* widget,
+@@ -368,8 +388,12 @@ void TabDialogManager::ShowDialog(views::Widget* widget,
+   // window) is painted as active. This prevents a background browser window
+   // from becoming foreground on showing the dialog.
+   views::Widget* const host_widget = GetHostWidget();
+-  if (host_widget && host_widget->ShouldPaintAsActive() &&
+-      !params_->should_show_inactive) {
++  // ArcMod: without a host widget, ask the window itself.
++  const bool host_is_active =
++      host_widget
++          ? host_widget->ShouldPaintAsActive()
++          : tab_interface_->GetBrowserWindowInterface()->GetWindow()->IsActive();
++  if (host_is_active && !params_->should_show_inactive) {
+     widget_->Show();
+   } else {
+     widget->ShowInactive();
+@@ -472,7 +496,13 @@ void TabDialogManager::UpdateModalDialogBounds() {
+   const gfx::Size size = widget_->GetRootView()->GetPreferredSize({});
+ 
+   if (!host_widget) {
+-    widget_->SetSize(size);
++    if (params_->get_dialog_bounds ||
++        !tab_interface_->GetBrowserWindowInterface()) {
++      widget_->SetSize(size);
++    } else {
++      widget_->SetBounds(
++          GetModalDialogBounds(widget_.get(), tab_interface_, size));
++    }
+     return;
+   }
+ 
 diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
 index aaef65951a..96224ffe9f 100644
 --- a/chrome/browser/ui/tabs/tab_features.cc
@@ -75,6 +548,30 @@ index aaef65951a..96224ffe9f 100644
      sad_tab_helper_ = GetUserDataFactory().CreateInstance<SadTabHelper>(
          tab, tab, tab.GetContents());
    }
+diff --git a/chrome/browser/ui/toasts/toast_controller.cc b/chrome/browser/ui/toasts/toast_controller.cc
+index 77b520e599..ad0bf2259f 100644
+--- a/chrome/browser/ui/toasts/toast_controller.cc
++++ b/chrome/browser/ui/toasts/toast_controller.cc
+@@ -13,6 +13,7 @@
+ #include "base/check.h"
+ #include "base/check_is_test.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/i18n/message_formatter.h"
+@@ -123,6 +124,11 @@ bool ToastController::IsShowingToast() const {
+ }
+ 
+ bool ToastController::CanShowToast(ToastId toast_id) const {
++  // ArcMod: Arc's app has no Chrome window to anchor a toast to, and CreateToast
++  // is fatal without one.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    return false;
++  }
+   if (static_cast<toasts::ToastAlertLevel>(
+           g_browser_process->local_state()->GetInteger(
+               prefs::kToastAlertLevel)) ==
 diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browser/ui/views/bubble_anchor_util_views.cc
 index 97995fe36d..c8fcaad332 100644
 --- a/chrome/browser/ui/views/bubble_anchor_util_views.cc
@@ -191,6 +688,200 @@ index d3672a73a2..af9be1dd30 100644
  }
  
  }  // namespace chrome
+diff --git a/chrome/browser/ui/views/side_panel/comments/comments_side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/comments/comments_side_panel_coordinator.cc
+index 497463cd84..cddcaf1925 100644
+--- a/chrome/browser/ui/views/side_panel/comments/comments_side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/comments/comments_side_panel_coordinator.cc
+@@ -160,6 +160,9 @@ void CommentsSidePanelCoordinator::UpdateCommentsActionVisibility(
+ void CommentsSidePanelCoordinator::UpdateCommentsSidePanelVisibility(
+     bool should_show_comments_action) {
+   SidePanelUI* const side_panel_ui = SidePanelUI::From(browser_);
++  if (!side_panel_ui) {  // ArcMod: Arc's windows have no side panel.
++    return;
++  }
+ 
+   SidePanelEntry::Key side_panel_entry_key(SidePanelEntry::Id::kComments);
+ 
+diff --git a/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc
+index 3cb3fd9ef7..9a3c165796 100644
+--- a/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc
+@@ -158,8 +158,12 @@ bool HistoryClustersSidePanelCoordinator::Show(const std::string& query) {
+     initial_query_ = query;
+   }
+ 
+-  SidePanelUI::From(&browser_.get())
+-      ->Show(SidePanelEntry::Id::kHistoryClusters);
++  // ArcMod: Arc's windows have no side panel.
++  auto* const side_panel_ui = SidePanelUI::From(&browser_.get());
++  if (!side_panel_ui) {
++    return false;
++  }
++  side_panel_ui->Show(SidePanelEntry::Id::kHistoryClusters);
+ 
+   return true;
+ }
+diff --git a/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc b/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc
+index d5a5fa8724..4495edbabf 100644
+--- a/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc
++++ b/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc
+@@ -45,6 +45,10 @@ void StoragePressureBubbleView::ShowBubble(const url::Origin& origin) {
+   }
+ 
+   auto* browser_view = BrowserView::GetBrowserViewForBrowser(bwi);
++  // ArcMod: Arc's windows have no BrowserView to show this in.
++  if (!browser_view) {
++    return;
++  }
+   auto* control = browser_view->toolbar_button_provider()->GetAppMenuControl();
+   views::BubbleAnchor anchor =
+       control ? control->GetAnchor() : views::BubbleAnchor();
+diff --git a/chrome/browser/ui/web_applications/web_app_dialog_utils.cc b/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
+index a34f459ef2..5b17687423 100644
+--- a/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
++++ b/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
+@@ -313,7 +313,11 @@ bool CanPopOutWebApp(Profile* profile) {
+ 
+ void CreateWebAppFromCurrentWebContents(BrowserWindowInterface* browser,
+                                         WebAppInstallFlow flow) {
+-  CHECK(CanCreateWebApp(browser), base::NotFatalUntil::M162);
++  // ArcMod: Chrome hides its menu items when this is false. The password
++  // manager's "Add shortcut" button doesn't check.
++  if (!CanCreateWebApp(browser)) {
++    return;
++  }
+ 
+   content::WebContents* web_contents =
+       browser->tab_strip_model()->GetActiveWebContents();
+diff --git a/chrome/browser/ui/web_applications/web_app_launch_utils.cc b/chrome/browser/ui/web_applications/web_app_launch_utils.cc
+index 5daa48d6b1..f04a8538a4 100644
+--- a/chrome/browser/ui/web_applications/web_app_launch_utils.cc
++++ b/chrome/browser/ui/web_applications/web_app_launch_utils.cc
+@@ -10,7 +10,6 @@
+ #include <vector>
+ 
+ #include "base/check.h"
+-#include "base/check_deref.h"
+ #include "base/check_op.h"
+ #include "base/command_line.h"
+ #include "base/debug/dump_without_crashing.h"
+@@ -984,7 +983,9 @@ void FocusAppContainer(BrowserWindowInterface* browser, int tab_index) {
+     tab_strip_model->ActivateTabAt(tab_index);
+   }
+   // This call will un-minimize the window.
+-  CHECK_DEREF(BrowserView::GetBrowserViewForBrowser(browser)).Activate();
++  // ArcMod: an app opened as a tab can be in an Arc window, which isn't a
++  // BrowserView.
++  browser->GetWindow()->Activate();
+ }
+ 
+ }  // namespace web_app
+diff --git a/chrome/browser/ui/webui/downloads/downloads_dom_handler.cc b/chrome/browser/ui/webui/downloads/downloads_dom_handler.cc
+index 049825d73c..d2da8403f6 100644
+--- a/chrome/browser/ui/webui/downloads/downloads_dom_handler.cc
++++ b/chrome/browser/ui/webui/downloads/downloads_dom_handler.cc
+@@ -141,9 +141,13 @@ void PromptForScanningInBubble(content::WebContents* web_contents,
+   if (!browser) {
+     return;
+   }
+-  BrowserWindow::FromBrowser(browser)
+-      ->GetDownloadBubbleUIController()
+-      ->GetDownloadDisplayController()
++  auto* const bubble_controller =
++      BrowserWindow::FromBrowser(browser)->GetDownloadBubbleUIController();
++  // ArcMod: Arc's app draws its own downloads list.
++  if (!bubble_controller) {
++    return;
++  }
++  bubble_controller->GetDownloadDisplayController()
+       ->OpenSecuritySubpage(
+           OfflineItemUtils::GetContentIdForDownload(download));
+ #endif
+diff --git a/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc b/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc
+index c33be69016..06181a34c0 100644
+--- a/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc
++++ b/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc
+@@ -82,11 +82,12 @@ void NewTabPageThirdPartyHandler::NotifyAboutTheme() {
+ #else
+   const ui::ThemeProvider* theme_provider =
+       webui::GetThemeProviderDeprecated(web_contents_);
+-  CHECK(theme_provider, base::NotFatalUntil::M162);
+   theme->color_background = color_utils::SkColorToRgbaString(GetThemeColor(
+       webui::GetNativeThemeDeprecated(web_contents_),
+       web_contents_->GetColorProvider(), kColorNewTabPageBackground));
+-  if (theme_provider->HasCustomImage(IDR_THEME_NTP_BACKGROUND)) {
++  // ArcMod: Arc's windows have no theme provider.
++  if (theme_provider &&
++      theme_provider->HasCustomImage(IDR_THEME_NTP_BACKGROUND)) {
+     theme->background_tiling = GetNewTabBackgroundTilingCSS(*theme_provider);
+     theme->background_position =
+         GetNewTabBackgroundPositionCSS(*theme_provider);
+diff --git a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
+index 3bb00569eb..d8e50bbbed 100644
+--- a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
++++ b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
+@@ -88,7 +88,10 @@ void NotifyBrowserViewCustomEvent(tabs::TabInterface* tab,
+   ui::TrackedElement* const browser_element =
+       ui::ElementTracker::GetElementTracker()->GetUniqueElement(
+           kBrowserViewElementId, context);
+-  CHECK(browser_element);
++  // ArcMod: Arc's windows have no BrowserView to tell.
++  if (!browser_element) {
++    return;
++  }
+   ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(browser_element,
+                                                                 event_type);
+ }
+diff --git a/components/favicon/core/favicon_handler.cc b/components/favicon/core/favicon_handler.cc
+index 181add09d4..991faefcb5 100644
+--- a/components/favicon/core/favicon_handler.cc
++++ b/components/favicon/core/favicon_handler.cc
+@@ -9,6 +9,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+@@ -26,6 +27,11 @@
+ namespace favicon {
+ namespace {
+ 
++bool IsArcHost() {
++  return base::CommandLine::InitializedForCurrentProcess() &&
++         base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app");
++}
++
+ const int kLargestIconSize = 192;
+ 
+ // Returns true if `bitmap_results` is non-empty and:
+@@ -538,7 +544,12 @@ void FaviconHandler::OnDidDownloadFavicon(
+       if (service_) {
+         service_->UnableToDownloadFavicon(image_url);
+       }
+-    } else if (http_status_code != 0) {
++    } else if (http_status_code != 0 ||
++               (IsArcHost() && image_url.SchemeIsHTTPOrHTTPS())) {
++      // 0 means there was no answer at all, such as after a wake from sleep or
++      // a network change. That says nothing about the icon, so in Arc's app it
++      // doesn't delete the icon the tab already has. A "data:," icon also
++      // gives 0, and means the page wants none.
+       // `http_status_code` might be HTTP_OK here, but this is still
+       // considered an error since `bitmaps` is empty.
+       error_other_than_404_found_ = true;
+@@ -734,8 +745,9 @@ void FaviconHandler::ScheduleImageDownload(const GURL& image_url,
+       << "More than one ongoing download";
+   if (service_ && service_->WasUnableToDownloadFavicon(image_url)) {
+     DVLOG(1) << "Skip Failed FavIcon: " << image_url;
+-    OnDidDownloadFavicon(icon_type, 0, 0, image_url, std::vector<SkBitmap>(),
+-                         std::vector<gfx::Size>());
++    // Only a 404 gets an icon onto this list.
++    OnDidDownloadFavicon(icon_type, 0, IsArcHost() ? 404 : 0, image_url,
++                         std::vector<SkBitmap>(), std::vector<gfx::Size>());
+     return;
+   }
+   image_download_request_.Reset(
 diff --git a/components/history/core/browser/history_types.cc b/components/history/core/browser/history_types.cc
 index dbb2f38493..c75c74ff54 100644
 --- a/components/history/core/browser/history_types.cc

@@ -559,7 +559,7 @@ NSMenu* MakeMenu(ui::MenuModel* model, NSMutableArray* targets,
       ui::Accelerator accelerator;
       if (model->GetAcceleratorAt(i, &accelerator)) {
         KeyEquivalentAndModifierMask* key = ui::GetKeyEquivalentAndModifierMaskFromAccelerator(accelerator);
-        item.keyEquivalent = key.keyEquivalent;
+        item.keyEquivalent = key.keyEquivalent ?: @"";
         item.keyEquivalentModifierMask = key.modifierMask;
       }
     }
@@ -635,7 +635,7 @@ void InstallBrowserExtensions(ArcBrowser* wrapper, id delegate) {
         });
       });
   if (auto* bridge = Bridge(wrapper)) { bridge->SetDelegate(delegate); return; }
-  if (!delegate) return;
+  if (!delegate || ![wrapper browser]) return;
   auto* window = static_cast<ArcBrowserWindow*>([wrapper browser]->GetWindow());
   window->SetUserData(kExtensionsKey, std::make_unique<BrowserExtensions>(wrapper,delegate));
 }

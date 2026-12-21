@@ -179,8 +179,13 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(HostJavaScriptDialogManager);
 }  // namespace
 
 namespace arc {
+bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
+
 content::JavaScriptDialogManager* GetJavaScriptDialogManager(content::WebContents* contents) {
   if (!contents) { return nullptr; }
+  // A page the app never sees, such as one in an extension's Chrome-drawn pop-up window, has no one to show Arc's
+  // panel, so the dialog would be dropped. Chromium shows its own there.
+  if (!AppKnowsPage(contents) && !HostJavaScriptDialogManager::FromWebContents(contents)) { return nullptr; }
   HostJavaScriptDialogManager::CreateForWebContents(contents);
   return HostJavaScriptDialogManager::FromWebContents(contents);
 }

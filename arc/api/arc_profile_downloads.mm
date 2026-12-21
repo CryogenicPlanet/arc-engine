@@ -85,7 +85,9 @@ class DownloadLifetime final : public download::DownloadItem::Observer {
 }
 - (NSString*)id { return _lifetime && _lifetime->item() ? ArcNSString(_lifetime->item()->GetGuid()) : @""; }
 - (NSDate*)startTime {
-  return _lifetime && _lifetime->item() ? ArcNSDate(_lifetime->item()->GetStartTime()) : nil;
+  // The app needs a date, also for a download that is gone.
+  NSDate* started = _lifetime && _lifetime->item() ? ArcNSDate(_lifetime->item()->GetStartTime()) : nil;
+  return started ?: [NSDate dateWithTimeIntervalSince1970:0];
 }
 - (ArcWebContents*)webContents {
   if (!_webContents && _lifetime && _lifetime->item()) {

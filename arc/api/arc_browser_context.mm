@@ -5,20 +5,27 @@
 #import "arc/api/arc_internal.h"
 #import <objc/message.h>
 
+#include <utility>
+#include <vector>
+
 #include "base/files/file_path.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/functional/callback_helpers.h"
 #include "base/functional/bind.h"
+#include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/browser_process.h"
+#include "content/public/browser/web_contents.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/profiles/profile_colors_util.h"
 #include "third_party/skia/include/core/SkColor.h"
 
@@ -128,9 +135,14 @@ static NSString* ArcUserVisibleProfileName(ProfileAttributesEntry* entry) {
 
 namespace {
 
-// Owns the profile's one ArcBrowserContext wrapper.
-struct ArcBrowserContextHolder : public base::SupportsUserData::Data {
+// Owns the profile's one ArcBrowserContext wrapper, and tells it when the profile goes away.
+struct ArcBrowserContextHolder : public base::SupportsUserData::Data, public ProfileObserver {
+  ArcBrowserContextHolder(Profile* profile, ArcBrowserContext* context) : wrapper(context) {
+    observation.Observe(profile);
+  }
+  void OnProfileWillBeDestroyed(Profile* profile) override;
   ArcBrowserContext* __strong wrapper;
+  base::ScopedObservation<Profile, ProfileObserver> observation{this};
 };
 const char kArcBrowserContextKey[] = "ArcBrowserContext";
 
@@ -159,15 +171,52 @@ id GetBrowserContextService(
 
 }  // namespace
 
+@protocol ArcBrowserContextDelegate <NSObject>
+@optional
+- (void)didDestroy:(ArcBrowserContext*)context;
+@end
+
 @interface ArcBrowserContext ()
 - (instancetype)initWithProfile:(Profile*)profile;
+- (void)profileWasDestroyed;
+- (void)closeOwnedContents;
+- (void)destroyClosingContents;
 @end
+
+// Chromium destroys an incognito profile when its last window closes. The app keeps every context it was given until
+// it hears didDestroy:, and would use the dead one for the next incognito window. Told in a new task, because windows
+// are still being closed here.
+void ArcBrowserContextHolder::OnProfileWillBeDestroyed(Profile* profile) {
+  observation.Reset();
+  ArcBrowserContext* context = wrapper;
+  [context closeOwnedContents];
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    [context profileWasDestroyed];
+  }));
+}
+
+// The incognito profile for new windows. Chromium keeps a closing one for up to a second, and no window may open in it.
+namespace arc {
+Profile* LiveIncognitoProfile(Profile* original) {
+  Profile* profile = original->GetPrimaryOTRProfile(/*create_if_needed=*/false);
+  if (profile && profile->ShutdownStarted()) {
+    // A page still waiting to be deleted would use the profile after it's gone.
+    if (auto* holder = static_cast<ArcBrowserContextHolder*>(profile->GetUserData(kArcBrowserContextKey))) {
+      [holder->wrapper destroyClosingContents];
+    }
+    ProfileDestroyer::DestroyOTRProfileImmediately(profile);
+  }
+  return original->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+}
+}  // namespace arc
 
 @implementation ArcBrowserContext {
   base::WeakPtr<Profile> _profile;
   ArcBrowserContextID* _id;
   __weak id _delegate;
   NSMutableDictionary<NSString*, id>* _services;
+  NSHashTable<ArcWebContents*>* _ownedContents;
+  std::vector<std::unique_ptr<content::WebContents>> _closingContents;
 }
 
 // Per-profile service wrappers (preferences, history, ...). Until a wrapper is implemented, this is an
@@ -199,8 +248,8 @@ id GetBrowserContextService(
   }
   auto* holder = static_cast<ArcBrowserContextHolder*>(profile->GetUserData(kArcBrowserContextKey));
   if (!holder) {
-    auto owned = std::make_unique<ArcBrowserContextHolder>();
-    owned->wrapper = [[ArcBrowserContext alloc] initWithProfile:profile];
+    auto owned = std::make_unique<ArcBrowserContextHolder>(
+        profile, [[ArcBrowserContext alloc] initWithProfile:profile]);
     holder = owned.get();
     profile->SetUserData(kArcBrowserContextKey, std::move(owned));
   }
@@ -209,6 +258,50 @@ id GetBrowserContextService(
 
 - (Profile*)profile {
   return _profile.get();
+}
+- (void)profileWasDestroyed {
+  // -profileForNewBrowser may have given this context a new profile by now.
+  if (_profile && !_profile->ShutdownStarted()) { return; }
+  id<ArcBrowserContextDelegate> delegate = _delegate;
+  if ([delegate respondsToSelector:@selector(didDestroy:)]) { [delegate didDestroy:self]; }
+}
+- (void)trackOwnedContents:(ArcWebContents*)contents {
+  if (!_ownedContents) { _ownedContents = [NSHashTable weakObjectsHashTable]; }
+  [_ownedContents addObject:contents];
+}
+// Pages the app made that aren't in a window. Chromium can't destroy a profile that a page still uses.
+- (void)closeOwnedContents {
+  for (ArcWebContents* contents in _ownedContents.allObjects) { [contents closeIfOwned]; }
+  _ownedContents = nil;
+}
+// Deletes a page in a new task, because its observers may still be running.
+- (void)closeLater:(std::unique_ptr<content::WebContents>)contents {
+  _closingContents.push_back(std::move(contents));
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    [self destroyClosingContents];
+  }));
+}
+- (void)destroyClosingContents {
+  // Deleting one can make the app close another.
+  while (!_closingContents.empty()) {
+    auto closing = std::exchange(_closingContents, {});
+  }
+}
+- (Profile*)profileForNewBrowser {
+  if (!_id.isIncognito || (_profile && !_profile->ShutdownStarted())) { return _profile.get(); }
+  // Only if the app asks before it hears didDestroy:. Use this context for a new profile: without one the app can't
+  // make a window, and quits. The services it got from this context before stay with the old profile.
+  ProfileManager* manager = g_browser_process->profile_manager();
+  Profile* original = manager ? manager->GetProfileByPath(manager->user_data_dir().Append(
+                                    base::SysNSStringToUTF8(_id.directoryBasename))) : nullptr;
+  if (!original) { return nullptr; }
+  Profile* profile = arc::LiveIncognitoProfile(original);
+  if (!profile->GetUserData(kArcBrowserContextKey)) {
+    profile->SetUserData(kArcBrowserContextKey, std::make_unique<ArcBrowserContextHolder>(profile, self));
+  }
+  _profile = profile->GetWeakPtr();
+  _services = nil;
+  return profile;
 }
 
 - (instancetype)initWithProfile:(Profile*)profile {
@@ -267,7 +360,7 @@ ArcBrowserContext* ArcContextForProfile(Profile* profile, NSUInteger type) {
     return nil;
   }
   if (type == kBrowserContextTypeIncognito) {
-    profile = profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+    profile = arc::LiveIncognitoProfile(profile);
   }
   return [ArcBrowserContext wrapperForProfile:profile];
 }
@@ -297,7 +390,7 @@ ArcBrowserContext* ArcContextForProfile(Profile* profile, NSUInteger type) {
     return nil;
   }
   if (type == kBrowserContextTypeIncognito) {
-    profile = profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+    profile = arc::LiveIncognitoProfile(profile);
   }
   return [ArcBrowserContext wrapperForProfile:profile];
 }

@@ -126,7 +126,7 @@ class PerformanceBridge : public BatteryManager::Observer {
       [observer onBatterySaverModeChanged:active];
   }
   void OnBatterySaverModeManagerDestroyed() override {
-    BatteryManager::GetInstance()->RemoveObserver(this);
+    // GetInstance() is already null here, and the list of observers goes away with the manager.
     observing_ = false;
   }
  private:

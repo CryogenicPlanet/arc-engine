@@ -107,11 +107,14 @@ BOOL ArcSessionsHasPendingDiscard(ArcWebContents* contents) {
       performance_manager::PerformanceManager::GetGraph());
   const BOOL discarded = page && helper && helper->ImmediatelyDiscardMultiplePages(
       {page.get()}, ::mojom::LifecycleUnitDiscardReason::PROACTIVE, true);
-  // A native discard can replace the underlying WebContents. Only touch the
-  // wrapper after that operation, and omit the callback if it was detached.
-  if (![self webContents]) {
+  // The page object survives this (WebContentsDiscard, set in arc_browser_application.mm). If it was closed instead, the
+  // app has already heard.
+  native = [self webContents];
+  if (!native) {
     return;
   }
+  // Chromium refuses while a navigation is about to commit, and still reports success.
+  const BOOL unloaded = discarded && native->WasDiscarded();
   SessionsDiscardState* state = DiscardState(self);
   if (!state.adapter) {
     ArcSessionsUIDelegateChanged(self, [self uiDelegate]);
@@ -128,7 +131,7 @@ BOOL ArcSessionsHasPendingDiscard(ArcWebContents* contents) {
     id<SessionsDiscardDelegate> delegate = selectedAdapter.delegate;
     if (contents && delegate &&
         [delegate respondsToSelector:@selector(webContents:finalizeDiscardRequest:)]) {
-      [delegate webContents:contents finalizeDiscardRequest:discarded];
+      [delegate webContents:contents finalizeDiscardRequest:unloaded];
     }
     state.pending -= 1;
   }));

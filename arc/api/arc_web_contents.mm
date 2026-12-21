@@ -6,6 +6,7 @@
 #import "arc/browser/core_render_state.h"
 
 #include "arc/browser/ui_hooks.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/memory/weak_ptr.h"
 #include <bit>
 #include <cstdint>
@@ -15,10 +16,12 @@
 #include <utility>
 #include <vector>
 #include "base/check.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "base/functional/bind.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/javascript_dialog_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
 #include "chrome/browser/favicon/favicon_utils.h"
@@ -50,6 +53,7 @@
 #include "components/tabs/public/tab_alert.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/zoom/zoom_controller.h"
+#include "components/zoom/zoom_observer.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -170,11 +174,8 @@ static_assert(sizeof(CoreWebContentsConfiguration) == 24);
     _configuration.forced_view_size.reset();
     return;
   }
-  CHECK(std::isfinite(size.width) && std::isfinite(size.height));
-  CHECK_LE(size.width, std::numeric_limits<int>::max());
-  CHECK_LE(size.height, std::numeric_limits<int>::max());
   _configuration.forced_view_size = CoreConfigurationSize{
-      static_cast<int>(size.width), static_cast<int>(size.height)};
+      base::saturated_cast<int>(size.width), base::saturated_cast<int>(size.height)};
 }
 @end
 
@@ -213,6 +214,7 @@ ARC_EXPORT @interface WebContentsHostView : NSView
 - (CoreUIDelegateBridge*)coreUIDelegateBridge __attribute__((objc_direct));
 - (id)coreUIDelegate __attribute__((objc_direct));
 - (void)nativeContentsDestroyed __attribute__((objc_direct));
+- (void)nativePageMovedAway __attribute__((objc_direct));
 - (void)coreDidShowJavaScriptPopup __attribute__((objc_direct));
 - (id)serviceNamed:(NSString*)className __attribute__((objc_direct));
 - (ArcWebContentsNavigationController*)navigationController;
@@ -328,8 +330,6 @@ class CoreNavigationPolicyThrottle final : public content::NavigationThrottle {
     }
     const NSInteger policy = [delegate webContents:owner
         decidePolicyForNavigationAction:arc::CreateNavigationAction(handle, 1)];
-    CHECK_GE(policy, 0);
-    CHECK_LT(policy, 12);
     // The delegate returns the destination disposition; current-tab navigation
     // continues here. Any other page is opened by us, as Arc's engine does: a
     // pinned tab's link to another site, which Arc then shows in Peek.
@@ -351,11 +351,51 @@ void InstallNavigationPolicyHook() {
 }
 
 class ArcContentsObserver : public content::WebContentsObserver,
-                            public blocked_content::UrlListManager::Observer {
+                            public blocked_content::UrlListManager::Observer,
+                            public zoom::ZoomObserver {
  public:
   ArcContentsObserver(content::WebContents* contents, ArcWebContents* wrapper)
       : content::WebContentsObserver(contents), wrapper_(wrapper),
-        history_model_(arc::CreateCoreHistoryModel(contents)) {}
+        history_model_(arc::CreateCoreHistoryModel(contents)) {
+    ObserveZoom();
+  }
+  // A page that already had a wrapper (an extension moved it to another window) won't report these again.
+  void FillFromLivePage() {
+    if (auto* entry = web_contents()->GetController().GetLastCommittedEntry();
+        entry && entry->GetFavicon().valid && !entry->GetFavicon().image.IsEmpty()) {
+      wrapper_.favicon = entry->GetFavicon().image.AsNSImage();
+    }
+    NSMutableIndexSet* traits = [NSMutableIndexSet indexSet];
+    for (uint32_t trait : ActiveTraits(web_contents())) { [traits addIndex:trait]; }
+    if (traits.count) { wrapper_.tabTraits = traits; }
+    if (const auto color = web_contents()->GetThemeColor()) {
+      wrapper_.themeColor = [ArcColor colorWithSkColor:*color];
+    }
+  }
+  void ObserveZoom() {
+    auto* controller = web_contents() ? zoom::ZoomController::FromWebContents(web_contents()) : nullptr;
+    if (controller && !zoom_observation_.IsObserving()) { zoom_observation_.Observe(controller); }
+  }
+  // The level also changes from the menu, an extension, or another tab of the same site.
+  void OnZoomChanged(const zoom::ZoomController::ZoomChangedEventData& data) override {
+    const float factor = blink::ZoomLevelToZoomFactor(data.new_zoom_level);
+    __weak ArcWebContents* weak_owner = wrapper_;
+    PostCoreUI(^{
+      ArcWebContents* owner = weak_owner;
+      if (owner && owner.zoomLevel != factor) { owner.zoomLevel = factor; }
+    });
+  }
+  void OnZoomControllerDestroyed(zoom::ZoomController*) override { zoom_observation_.Reset(); }
+  // An unloaded page loads again when it's next shown. One that is on screen already (the other half of a split view,
+  // unloaded by an extension) would stay blank.
+  void WasDiscarded() override {
+    content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+        [](base::WeakPtr<content::WebContents> page) {
+          if (page && page->WasDiscarded() && page->GetVisibility() == content::Visibility::VISIBLE) {
+            page->GetController().LoadIfNecessary();
+          }
+        }, web_contents()->GetWeakPtr()));
+  }
   void DidStartNavigation(content::NavigationHandle* handle) override {
     if (!handle->IsInPrimaryMainFrame()) { return; }
     ArcWebContents* wrapper = wrapper_;
@@ -381,6 +421,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
         popups && !popups_observation_.IsObserving()) {
       popups_observation_.Observe(popups->manager());
     }
+    ObserveZoom();
     const bool restored = handle->IsServedFromBackForwardCache();
     const int error = handle->GetNetErrorCode();
     const uint64_t generation = ++navigation_generation_;
@@ -675,6 +716,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
     TabStripModel* tabs = browser ? browser->GetTabStripModel() : nullptr;
     const int index = tabs ? tabs->GetIndexOfWebContents(contents.get()) : TabStripModel::kNoTab;
     if (index != TabStripModel::kNoTab && index != tabs->active_index()) {
+      const auto selecting = arc::AppSelectsTab();
       tabs->ActivateTabAt(index);
     }
   }
@@ -703,6 +745,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
   bool has_blocked_popups_ = false;
   base::ScopedObservation<blocked_content::UrlListManager, blocked_content::UrlListManager::Observer>
       popups_observation_{this};
+  base::ScopedObservation<zoom::ZoomController, zoom::ZoomObserver> zoom_observation_{this};
   uint32_t next_navigation_id_ = 0;
   std::shared_ptr<arc::CoreHistoryModel> history_model_;
 };
@@ -861,6 +904,7 @@ uint64_t NextDiagnosticID() {
   auto* data = ArcContentsData::FromWebContents(wrapper->_ownedContents.get());
   data->wrapper = nil;
   wrapper->_ownedContents->SetAudioMuted(config.initiallyMuted);
+  [[ArcBrowserContext wrapperForProfile:profile] trackOwnedContents:wrapper];
   return wrapper;
 }
 // A new tab with this tab's navigation history (Chrome's duplicate tab), owned by the wrapper until a browser
@@ -875,6 +919,8 @@ uint64_t NextDiagnosticID() {
   ArcWebContents* wrapper = [ArcWebContents wrapperForWebContents:copy.get()];
   wrapper->_ownedContents = std::move(copy);
   ArcContentsData::FromWebContents(wrapper->_ownedContents.get())->wrapper = nil;
+  [[ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(native->GetBrowserContext())]
+      trackOwnedContents:wrapper];
   return wrapper;
 }
 - (instancetype)initWithWebContents:(const void*)contents {
@@ -913,6 +959,7 @@ uint64_t NextDiagnosticID() {
     self.visibility = static_cast<NSInteger>(native->GetVisibility());
     self.hasFocus = NO;
     _observer = std::make_unique<ArcContentsObserver>(native, self);
+    _observer->FillFromLivePage();
     _renderStateObserver = arc::CreateCoreRenderStateObserver(self, native);
   }
   return self;
@@ -921,7 +968,9 @@ uint64_t NextDiagnosticID() {
   _renderStateObserver.reset();
   _observer.reset();
   if (_ownedContents) {
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE, std::move(_ownedContents));
+    ArcBrowserContext* context =
+        [ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(_ownedContents->GetBrowserContext())];
+    [context closeLater:std::move(_ownedContents)];
   }
 }
 - (content::WebContents*)webContents { return _contents.get(); }
@@ -960,6 +1009,22 @@ uint64_t NextDiagnosticID() {
       [delegate webContents:self didCloseWithSessionID:restoration];
     }
   }
+}
+// The page goes on without this wrapper. The app hears about it in a new task: it can answer by opening a page, and the
+// tab strip can't change while it is still moving this one.
+- (void)nativePageMovedAway {
+  _renderStateObserver.reset();
+  _observer.reset();
+  const auto page = _contents;
+  _contents.reset();
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(^{
+    auto* picture = PictureInPictureWindowManager::GetInstance();
+    // A video's window belongs to this wrapper. A window with its own page doesn't, and stays.
+    if (page && picture->GetWebContents() == page.get() && !picture->GetChildWebContents()) {
+      picture->ExitPictureInPicture();
+    }
+    [self nativeContentsDestroyed];
+  }));
 }
 - (BOOL)foregroundForInsertion { return _foreground; }
 - (BOOL)isInitialized { return !!_contents; }
@@ -1029,6 +1094,7 @@ uint64_t NextDiagnosticID() {
     bridge.delegate = delegate;
     _uiDelegateBridge = bridge;
     _activeUIDelegateBridge = bridge;
+    arc::ShowWaitingInfoBars(_contents.get());
   } else {
     // Native nil unregister leaves the last stored shared bridge alive. Old
     // queued weak-bridge status tasks remain eligible; future captures stop.
@@ -1104,13 +1170,16 @@ uint64_t NextDiagnosticID() {
   // timing value. The older spec's default-zero description is incorrect.
   [self closeWithForegroundCommitTiming:1];
 }
+- (void)closeIfOwned { if (_ownedContents) { [self close]; } }
 - (void)closeWithForegroundCommitTiming:(NSInteger)timing {
   // Dispatch accounting and the timing-zero native continuation are still
   // pending; preserve the existing destruction deferral in either mode.
   if (_ownedContents) {
     // Native observers invoke app KVO callbacks. Destruction must wait until
     // Chromium has finished notifying every observer.
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE, std::move(_ownedContents));
+    ArcBrowserContext* context =
+        [ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(_ownedContents->GetBrowserContext())];
+    [context closeLater:std::move(_ownedContents)];
   } else if (_contents) {
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
         [](base::WeakPtr<content::WebContents> contents) {
@@ -1148,7 +1217,7 @@ uint64_t NextDiagnosticID() {
 
 @implementation ArcBrowserContext (Core)
 - (ArcWebContents*)createWebContents:(ArcWebContentsConfiguration*)configuration {
-  return [ArcWebContents createWithProfile:self.profile configuration:configuration];
+  return [ArcWebContents createWithProfile:[self profileForNewBrowser] configuration:configuration];
 }
 @end
 
@@ -1183,6 +1252,22 @@ __attribute__((weak)) void InitializeRendererBridge(content::WebContents* conten
 namespace arc {
 bool HasCoreWebContentsData(content::WebContents* contents) {
   return contents && ArcContentsData::FromWebContents(contents);
+}
+
+bool AppKnowsPage(content::WebContents* contents) {
+  auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;
+  ArcWebContents* wrapper = data ? (data->wrapper ?: data->weak_wrapper) : nil;
+  return [wrapper uiDelegate] || [wrapper navigationDelegate];
+}
+
+void ReleaseMovedPage(content::WebContents* contents) {
+  auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;
+  if (!data) { return; }
+  ArcWebContents* wrapper __attribute__((objc_precise_lifetime)) = data->wrapper ?: data->weak_wrapper;
+  // While the app can still find the panel it shows for this page.
+  if (auto* dialogs = GetJavaScriptDialogManager(contents)) { dialogs->CancelDialogs(contents, /*reset_state=*/true); }
+  contents->RemoveUserData(ArcContentsData::UserDataKey());
+  [wrapper nativePageMovedAway];
 }
 }  // namespace arc
 

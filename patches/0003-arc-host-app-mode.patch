@@ -150,7 +150,7 @@ index 2a95c14be1..a49664b151 100644
  
    content::Profiling::ProcessStarted();
 diff --git a/chrome/browser/chrome_browser_application_mac.mm b/chrome/browser/chrome_browser_application_mac.mm
-index bf09ca8ff0..5fb5257eab 100644
+index bf09ca8ff0..5d3d29377c 100644
 --- a/chrome/browser/chrome_browser_application_mac.mm
 +++ b/chrome/browser/chrome_browser_application_mac.mm
 @@ -37,6 +37,12 @@
@@ -166,6 +166,17 @@ index bf09ca8ff0..5fb5257eab 100644
    [BrowserCrApplication sharedApplication];
  
    // If there was an invocation to NSApp prior to this method, then the NSApp
+@@ -50,6 +56,10 @@ void Terminate() {
+ }
+ 
+ void CancelTerminate() {
++  // ArcMod: only BrowserCrApplication has this method.
++  if (![NSApp respondsToSelector:@selector(cancelTerminate:)]) {
++    return;
++  }
+   [NSApp cancelTerminate:nil];
+ }
+ 
 diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
 index 091cd3a0f3..5c91cf631c 100644
 --- a/chrome/browser/chrome_browser_main_mac.mm
@@ -224,7 +235,7 @@ index f422e81db8..a135773626 100644
    // Verify if user is eligible for iOS promo, and attempt showing if they are.
    ios_promos_utils::VerifyIOSPromoEligibility(
 diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
-index e3026ddbf5..637cfe09b7 100644
+index e3026ddbf5..b8d10bdf07 100644
 --- a/chrome/browser/ui/browser.cc
 +++ b/chrome/browser/ui/browser.cc
 @@ -304,7 +304,10 @@ Browser::Browser(BrowserWindowCreateParams params)
@@ -239,7 +250,19 @@ index e3026ddbf5..637cfe09b7 100644
      CHECK_IS_TEST() << "BrowserWindowCreateParams::window is a test-only param";
    }
    window_ =
-@@ -614,6 +617,18 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+@@ -570,7 +573,10 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+       // is inserted in a new window.
+       find_in_page::FindTabHelper* find_tab_helper =
+           find_in_page::FindTabHelper::FromWebContents(selection.new_contents);
+-      if (!FindBarController::From(this)->HasFindBar() && find_tab_helper &&
++      // ArcMod: Arc's app draws its own find bar.
++      if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++              "arcmod-host-app") &&
++          !FindBarController::From(this)->HasFindBar() && find_tab_helper &&
+           find_tab_helper->is_find_session_active()) {
+         FindBarController::From(this)->find_bar();
+       }
+@@ -614,6 +620,18 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
  }
  
  void Browser::TabStripEmpty() {

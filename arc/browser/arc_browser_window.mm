@@ -32,6 +32,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
+#include "chrome/browser/ui/views/eye_dropper/eye_dropper.h"
+#include "content/public/browser/eye_dropper.h"
 #include "components/sharing_message/sharing_dialog_data.h"
 #include "components/user_education/common/new_badge/new_badge_controller.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
@@ -482,7 +484,8 @@ bool ArcBrowserWindow::IsVisibleOnAllWorkspaces() const {
 std::unique_ptr<content::EyeDropper> ArcBrowserWindow::OpenEyeDropper(
     content::RenderFrameHost* frame,
     content::EyeDropperListener* listener) {
-  return nullptr;
+  // macOS's own color sampler; it needs no Chrome window.
+  return ShowEyeDropper(frame, listener);
 }
 
 void ArcBrowserWindow::SetNativeWindow(gfx::NativeWindow window) {
@@ -548,6 +551,21 @@ void ArcBrowserWindow::Activate() {
 }
 void ArcBrowserWindow::Deactivate() {
   [GetNativeWindow().GetNativeNSWindow() resignKeyWindow];
+}
+void ArcBrowserWindow::Maximize() {
+  NSWindow* window = GetNativeWindow().GetNativeNSWindow();
+  if (!window.zoomed) { [window zoom:nil]; }
+}
+void ArcBrowserWindow::Minimize() {
+  [GetNativeWindow().GetNativeNSWindow() miniaturize:nil];
+}
+void ArcBrowserWindow::Restore() {
+  NSWindow* window = GetNativeWindow().GetNativeNSWindow();
+  if (window.miniaturized) {
+    [window deminiaturize:nil];
+  } else if (window.zoomed && !(window.styleMask & NSWindowStyleMaskFullScreen)) {
+    [window zoom:nil];
+  }
 }
 void ArcBrowserWindow::SetBounds(const gfx::Rect& bounds) {
   [GetNativeWindow().GetNativeNSWindow()

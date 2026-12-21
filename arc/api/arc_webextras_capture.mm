@@ -24,6 +24,16 @@ class ArcPDFObserver final : public content::WebContentsObserver,
                              public content::WebContentsUserData<ArcPDFObserver> {
  public:
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
+  // Gives the page's new wrapper the PDF controls again, if the PDF has loaded.
+  void set_owner(ArcWebContents* owner) {
+    owner_ = owner;
+    ++generation_;
+    has_controller_ = false;
+    readiness_posted_ = false;
+    creation_subscription_ = {};
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ArcPDFObserver::WatchPDF, weak_factory_.GetWeakPtr()));
+  }
  private:
   friend class content::WebContentsUserData<ArcPDFObserver>;
   ArcPDFObserver(content::WebContents* contents, ArcWebContents* owner);
@@ -115,7 +125,14 @@ class ThumbnailVisibilityWatcher : public content::WebContentsObserver {
 - (instancetype)initWithArcWebContents:(ArcWebContents*)owner {
   if ((self = [super init])) {
     _owner = owner;
-    if (auto* contents = [owner webContents]) { ArcPDFObserver::CreateForWebContents(contents, owner); }
+    if (auto* contents = [owner webContents]) {
+      // The page has one already if an extension moved it to another window; only its wrapper is new.
+      if (auto* observer = ArcPDFObserver::FromWebContents(contents)) {
+        observer->set_owner(owner);
+      } else {
+        ArcPDFObserver::CreateForWebContents(contents, owner);
+      }
+    }
     _registrations = [NSMutableArray array];
   }
   return self;

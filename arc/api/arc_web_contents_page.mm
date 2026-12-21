@@ -130,7 +130,10 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(PageFlags);
 // Self-deleting observer that reloads |contents| once its site data is cleared.
 class ClearSiteDataReloader : public content::BrowsingDataRemover::Observer {
  public:
-  explicit ClearSiteDataReloader(base::WeakPtr<content::WebContents> contents) : contents_(std::move(contents)) {}
+  explicit ClearSiteDataReloader(content::WebContents* contents) : contents_(contents->GetWeakPtr()) {
+    // Chromium only calls back observers that are registered too.
+    observation_.Observe(contents->GetBrowserContext()->GetBrowsingDataRemover());
+  }
   void OnBrowsingDataRemoverDone(uint64_t) override {
     if (contents_) {
       contents_->GetController().Reload(content::ReloadType::BYPASSING_CACHE, true);
@@ -140,6 +143,7 @@ class ClearSiteDataReloader : public content::BrowsingDataRemover::Observer {
 
  private:
   base::WeakPtr<content::WebContents> contents_;
+  base::ScopedObservation<content::BrowsingDataRemover, content::BrowsingDataRemover::Observer> observation_{this};
 };
 
 // The native global latch read by -consumeExternalProtocolLaunchPermission.
@@ -332,7 +336,7 @@ BrowserWindowInterface* BrowserFor(content::WebContents* contents) {
       content::BrowsingDataRemover::DATA_TYPE_COOKIES | content::BrowsingDataRemover::DATA_TYPE_CACHE |
           content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE,
       content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB | content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB,
-      std::move(filter), new ClearSiteDataReloader(contents->GetWeakPtr()));
+      std::move(filter), new ClearSiteDataReloader(contents));
   return YES;
 }
 
@@ -344,6 +348,7 @@ BrowserWindowInterface* BrowserFor(content::WebContents* contents) {
     if (error) { *error = PageError(3, @"The tab is not in a browser."); }
     return NO;
   }
+  const auto selecting = arc::AppSelectsTab();
   browser->GetTabStripModel()->ActivateTabAt(index);
   return YES;
 }

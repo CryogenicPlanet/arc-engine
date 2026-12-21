@@ -8,6 +8,7 @@
 
 #include "base/memory/weak_ptr.h"
 #include "base/functional/bind.h"
+#include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_controller.h"
@@ -627,8 +628,9 @@ class ReloadNavigationCapture : public content::WebContentsObserver {
       return nil;
     }
   }
-  // Chromium's content controller has no typed-with-http-scheme field. The
-  // supplied URL is already fully specified; preserve it without URL fixup.
+  // Someone who typed "http://" asked for it, so Chromium doesn't try HTTPS first or warn.
+  params.navigation_ui_data = ChromeNavigationUIData::CreateForMainFrameNavigation(
+      contents, /*is_using_https_as_default_scheme=*/false, /*force_no_https_upgrade=*/typedWithHttpScheme);
   auto navigation = contents->GetController().LoadURLWithParams(params);
   return navigation ? [ArcNavigation snapshotForNavigationHandle:navigation.get()] : nil;
 }

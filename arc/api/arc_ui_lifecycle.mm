@@ -52,11 +52,20 @@ class HostInfoBarBridge : public content::WebContentsObserver,
   ~HostInfoBarBridge() override { Reset(); }
   void Initialize() {
     auto* manager = infobars::ContentInfoBarManager::FromWebContents(web_contents());
-    if (!manager || observation_.IsObserving()) { return; }
+    if (!manager) { return; }
+    ArcWebContents* owner = [ArcWebContents wrapperForWebContents:web_contents()];
+    if (observation_.IsObserving()) {
+      if (owner_ == owner) { return; }
+      // An extension moved the page to another window, and the app knows it there by a new wrapper.
+      Reset();
+    }
     observation_.Observe(manager);
-    owner_ = [ArcWebContents wrapperForWebContents:web_contents()];
-    // Creation runs before the app sets its UI delegate. Replay on the next UI
-    // turn, when the canonical wrapper has finished registering its identity.
+    owner_ = owner;
+    ShowWaiting();
+  }
+  // On the next UI turn, when the canonical wrapper has finished registering its identity. Creation runs before the
+  // app sets its UI delegate, and setting it calls this again.
+  void ShowWaiting() {
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
         base::BindOnce(&HostInfoBarBridge::Replay, weak_factory_.GetWeakPtr()));
   }
@@ -64,6 +73,9 @@ class HostInfoBarBridge : public content::WebContentsObserver,
     if (!bar->delegate()->AsConfirmInfoBarDelegate()) { return; }
     const uintptr_t key = reinterpret_cast<uintptr_t>(bar);
     if (entries_.contains(key)) { return; }
+    ArcWebContents* owner = owner_;
+    id<HostLifecycleUI> delegate = Delegate(owner);
+    if (![delegate respondsToSelector:@selector(webContents:willShowConfirmInfobar:)]) { return; }
     auto live = std::make_shared<LiveInfoBar>();
     live->bar = bar->AsWeakPtr();
     arc::UIConfirmInfobarData data;
@@ -81,11 +93,7 @@ class HostInfoBarBridge : public content::WebContentsObserver,
     };
     ArcConfirmInfobar* wrapper = [[ArcConfirmInfobar alloc] initWithConfirmInfobar:&data];
     entries_.emplace(key, InfoBarEntry{live, wrapper});
-    ArcWebContents* owner = owner_;
-    id<HostLifecycleUI> delegate = Delegate(owner);
-    if ([delegate respondsToSelector:@selector(webContents:willShowConfirmInfobar:)]) {
-      [delegate webContents:owner willShowConfirmInfobar:wrapper];
-    }
+    [delegate webContents:owner willShowConfirmInfobar:wrapper];
   }
   void OnInfoBarRemoved(infobars::InfoBar* bar, bool) override {
     const auto found = entries_.find(reinterpret_cast<uintptr_t>(bar));
@@ -233,6 +241,10 @@ void ArcUIWebContentsCreated(content::WebContents* contents) {
   HostInfoBarBridge::FromWebContents(contents)->Initialize();
 }
 namespace arc {
+void ShowWaitingInfoBars(content::WebContents* contents) {
+  auto* bridge = contents ? HostInfoBarBridge::FromWebContents(contents) : nullptr;
+  if (bridge) { bridge->ShowWaiting(); }
+}
 bool ShowHungRendererDialog(content::WebContents* contents, content::RenderWidgetHost* widget,
                             base::RepeatingClosure restarter) {
   if (!contents || !widget) { return false; }

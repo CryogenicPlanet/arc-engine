@@ -2,6 +2,7 @@
 #import "arc/api/arc_internal.h"
 #import <objc/runtime.h>
 
+#include <algorithm>
 #include <memory>
 #include <map>
 #include <unordered_map>
@@ -304,7 +305,9 @@ class Controller : public AutocompleteController::Observer,
     if (!profile_ || !native_) {
       return;
     }
-    AutocompleteInput input(ArcUTF16(text), static_cast<size_t>(cursor),
+    const std::u16string query = ArcUTF16(text);
+    const size_t position = cursor < 0 ? query.size() : std::min(static_cast<size_t>(cursor), query.size());
+    AutocompleteInput input(query, position,
                             metrics::OmniboxEventProto::OTHER,
                             ChromeAutocompleteSchemeClassifier(profile_.get()));
     input.set_prevent_inline_autocomplete(prevent_inline);

@@ -189,6 +189,7 @@ base::CallbackListSubscription ObserveProfileEffectsConfiguration(
   arc::WithEffectsProfile(_profile, base::BindOnce(&arc::UnregisterSource, true, ArcUTF8(identifier)));
 }
 - (void)registerZoomFactor:(float)factor forHostPattern:(NSString*)hostPattern {
+  if (!(factor > 0)) { return; }
   arc::WithEffectsProfile(_profile, base::BindOnce([](float factor, std::string host, Profile* profile) {
     if (auto* zoom = content::HostZoomMap::GetDefaultForBrowserContext(profile)) {
       zoom->SetZoomLevelForHost(host, std::log(static_cast<double>(factor)) / 0.1823215567939546);

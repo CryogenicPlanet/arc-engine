@@ -101,9 +101,9 @@ class ArcBrowserWindow : public BrowserWindow,
     return true;
   }
 #endif
-  void Maximize() override {}
-  void Minimize() override {}
-  void Restore() override {}
+  void Maximize() override;
+  void Minimize() override;
+  void Restore() override;
   bool GetCanResize() override;
   ui::mojom::WindowShowState GetWindowShowState() const override;
   bool IsFullscreen() const override;

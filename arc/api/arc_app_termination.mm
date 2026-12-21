@@ -32,6 +32,16 @@ namespace {
 class TerminationRequest final {
  public:
   bool active() const { return active_; }
+  bool finished() const { return finished_; }
+  // Quitting again while a page asks "Leave site?": every request gets the same answer, or the app would wait forever.
+  void Join(void (^completion)(NSUInteger)) {
+    if (!completion) return;
+    void (^first)(NSUInteger) = completion_;
+    completion_ = ^(NSUInteger reply) {
+      if (first) first(reply);
+      completion(reply);
+    };
+  }
   void Begin(void (^completion)(NSUInteger)) {
     active_ = true;
     browser_shutdown::SetTryingToQuit(true);
@@ -70,7 +80,11 @@ class TerminationRequest final {
     });
     active_ = false;
     nested_tasks_.reset();
+    // A request that came in during the reset joined this one.
+    auto late = completion_;
+    completion_ = nil;
     if (completion) completion(0);
+    if (late) late(0);
   }
   void Check() {
     if (!active_ || !completion_) return;
@@ -141,6 +155,7 @@ class TerminationRequest final {
   }
   void Finish() {
     pending_flushes_ = 0;
+    finished_ = true;
     flush_timeout_.Stop();
     auto completion = completion_;
     completion_ = nil;
@@ -151,6 +166,7 @@ class TerminationRequest final {
   }
   bool active_ = false;
   bool approved_ = false;
+  bool finished_ = false;
   size_t pending_flushes_ = 0;
   void (^completion_)(NSUInteger) = nil;
   base::OneShotTimer flush_timeout_;
@@ -180,7 +196,12 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
     state = [[ApplicationTerminationState alloc] init];
     objc_setAssociatedObject(self, &kTerminationRequestKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   }
-  if (!state->request.active()) state->request.Begin(completion);
+  if (state->request.finished()) return 1;
+  if (state->request.active()) {
+    state->request.Join(completion);
+  } else {
+    state->request.Begin(completion);
+  }
   return 2;
 }
 @end

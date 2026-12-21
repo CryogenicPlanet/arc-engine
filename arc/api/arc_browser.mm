@@ -6,6 +6,7 @@
 #include "arc/browser/extensions_bridge.h"
 #include "arc/browser/link_opening.h"
 #import <objc/message.h>
+#include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/memory/weak_ptr.h"
 #include "base/functional/bind.h"
@@ -16,6 +17,7 @@
 #include <memory>
 #include <vector>
 #include "base/scoped_observation.h"
+#include "chrome/browser/arcmod/arcmod_hooks.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
@@ -119,6 +121,14 @@ namespace arc {
 // Core-only marker query; implemented after the WebContents weak defaults.
 // Presence is queried without constructing or retaining an ObjC wrapper.
 bool HasCoreWebContentsData(content::WebContents* contents);
+
+// Whether the app holds this page. One in a window Chrome drew can have a wrapper without the app knowing it.
+bool AppKnowsPage(content::WebContents* contents);
+
+// Arc's engine (recorded 2026-12-16): when an extension moves a tab to another window, the app hears that the tab
+// closed, and gets the same page as a new one from the window it moved to. This does the first half and drops the
+// page's wrapper, so that its insertion does the second.
+void ReleaseMovedPage(content::WebContents* contents);
 }  // namespace arc
 
 @interface ArcBrowser ()
@@ -134,6 +144,11 @@ bool HasCoreWebContentsData(content::WebContents* contents);
 @end
 
 namespace {
+// True while the app itself puts a page in one of its windows. It already knows, and keeps the same wrapper.
+bool g_app_is_placing_page = false;
+// True while the app itself selects a tab.
+bool g_app_is_selecting_tab = false;
+
 // The native BrowserWindowCreateParams constructor and GetType bridge use
 // these exact Chrome ordinals; fail compilation if a later Chromium changes it.
 static_assert(BrowserWindowInterface::TYPE_NORMAL == 0);
@@ -173,7 +188,7 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
     const auto* inserted = change.type() == TabStripModelChange::kInserted
         ? change.GetInsert() : nullptr;
     const bool notify_created = inserted && !inserted->contents.empty() &&
-        !arc::HasCoreWebContentsData(inserted->contents.front().contents.get()) &&
+        !g_app_is_placing_page && !arc::AppKnowsPage(inserted->contents.front().contents.get()) &&
         !arc::IsOpeningLink() &&
         [wrapper hasCoreDelegateBridge];
     // Native 43065dc compares each insertion to the current active contents,
@@ -193,6 +208,7 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
     }
     NSMutableArray<NSDictionary*>* changes = [NSMutableArray array];
     NSMutableArray<NSArray*>* closing = [NSMutableArray array];
+    std::vector<base::WeakPtr<content::WebContents>> moved_away;
     auto append = [&](content::WebContents* contents, NSString* kind, bool active = false) {
       ArcWebContents* tab = [ArcWebContents wrapperForWebContents:contents];
       if (tab) { [changes addObject:@{@"webContents": tab, @"change": kind, @"active": @(active)}]; }
@@ -210,7 +226,12 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
             entry.remove_reason != TabRemovedReason::kInsertedIntoOtherTabStrip) {
           ArcSessionID* identifier = entry.session_id
               ? [[ArcSessionID alloc] initWithSessionId:&*entry.session_id] : nil;
-          [closing addObject:@[[ArcWebContents wrapperForWebContents:entry.contents.get()], identifier ?: NSNull.null]];
+          if (ArcWebContents* page = [ArcWebContents wrapperForWebContents:entry.contents.get()]) {
+            [closing addObject:@[page, identifier ?: NSNull.null]];
+          }
+        }
+        if (entry.remove_reason == TabRemovedReason::kInsertedIntoOtherTabStrip && !g_app_is_placing_page) {
+          moved_away.push_back(entry.contents->GetWeakPtr());
         }
       }
     } else if (change.type() == TabStripModelChange::kReplaced) {
@@ -238,6 +259,20 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
       NotifyTabChange(wrapper, tab, entry[@"change"]);
     }
     if (activated) { NotifyTabChange(wrapper, activated, @"activated"); }
+    for (const auto& contents : moved_away) { arc::ReleaseMovedPage(contents.get()); }
+    // Something else selected a tab, such as an extension. Arc's engine tells the app (webContentsActivate:, recorded
+    // 2026-12-16); otherwise the window keeps showing the old one. In a new task, because the tab strip can't change
+    // during this call, and after the one that reports a page inserted just before.
+    if (change.type() == TabStripModelChange::kSelectionOnly && activated && !g_app_is_selecting_tab) {
+      content::GetUIThreadTaskRunner({})->PostTask(
+          FROM_HERE, base::BindOnce(
+                         [](base::WeakPtr<content::WebContents> contents) {
+                           auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents.get()) : nullptr;
+                           const auto& show = arcmod::GetActivateContentsHook();
+                           if (tab && tab->IsActivated() && show) { show.Run(contents.get()); }
+                         },
+                         selection.new_contents->GetWeakPtr()));
+    }
   }
   void OnTabChangedAt(tabs::TabInterface* tab, TabChangeType) override {
     NotifyTabChange(wrapper_, [ArcWebContents wrapperForWebContents:tab->GetContents()], @"updated");
@@ -451,7 +486,8 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     case BrowserWindowInterface::TYPE_FLOATING: return 3;
     // Original 42fad78 accepts only Chrome 0/1/4/5 (mask 0x33), trapping
     // unsupported live browser types rather than reporting normal/default.
-    default: CHECK(false) << "Unsupported Arc browser type";
+    // Not worth quitting the browser for: a restored web app's window gets here.
+    default: LOG(ERROR) << "Arc: unsupported browser type"; return 0;
   }
 }
 - (void)tryToCloseSkipBeforeUnloadHandlers:(BOOL)skipBeforeUnloadHandlers
@@ -543,6 +579,13 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     return;
   }
   TabStripModel* target = _browser->GetTabStripModel();
+  // The app can react to a closing page by opening another. Chromium quits if a page is added while a window closes
+  // all of its pages, so this one stays with its wrapper, which deletes it.
+  if (target->closing_all() || _browser->IsDeleteScheduled()) {
+    LOG(ERROR) << "Arc: no new page in a window that is closing";
+    return;
+  }
+  const base::AutoReset<bool> placing(&g_app_is_placing_page, true);
   if (auto created = [contents takeOwnedWebContents]) {
     target->InsertWebContentsAt(-1, std::move(created), [contents foregroundForInsertion] ? ADD_ACTIVE : 0);
     return;
@@ -577,7 +620,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 
 @implementation ArcBrowserApplication (Core)
 - (ArcBrowser*)createBrowser:(ArcBrowserContext*)context withDelegate:(id)delegate forWindow:(NSString*)identifier {
-  Profile* profile = ArcProfileFrom(context);
+  Profile* profile = [context profileForNewBrowser];
   if (!profile || GetBrowserWindowCreationStatusForProfile(*profile) !=
                       BrowserWindowInterface::CreationStatus::kOk) {
     return nil;
@@ -592,7 +635,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   return browser;
 }
 - (ArcBrowser*)createPopupBrowser:(ArcBrowserContext*)context withDelegate:(id)delegate {
-  Profile* profile = ArcProfileFrom(context);
+  Profile* profile = [context profileForNewBrowser];
   if (!profile || GetBrowserWindowCreationStatusForProfile(*profile) !=
                       BrowserWindowInterface::CreationStatus::kOk) {
     return nil;
@@ -607,6 +650,8 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 @end
 
 namespace arc {
+base::AutoReset<bool> AppSelectsTab() { return base::AutoReset<bool>(&g_app_is_selecting_tab, true); }
+
 void ReportPageFromUnmanagedSource(content::WebContents* contents) {
   tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
   ArcBrowser* browser = tab ? [ArcBrowser wrapperForBrowser:tab->GetBrowserWindowInterface()] : nil;

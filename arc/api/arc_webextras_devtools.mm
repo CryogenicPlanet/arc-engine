@@ -264,6 +264,10 @@ namespace {
 void FrontendClosed(ArcWebContentsDevTools* owner) { [owner frontendClosed]; }
 }  // namespace
 
+namespace arc {
+bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
+}  // namespace arc
+
 @implementation ArcWebContentsDevTools
 @synthesize toolboxWebContents = _toolboxWebContents;
 - (instancetype)initWithArcWebContents:(ArcWebContents*)owner {
@@ -277,8 +281,13 @@ void FrontendClosed(ArcWebContentsDevTools* owner) { [owner frontendClosed]; }
     }
     arcmod::GetDevToolsShowHook() = base::BindRepeating(
         [](content::WebContents* inspected, content::WebContents* frontend, bool docked) {
+          // A service worker has no page, so Arc has nowhere to show DevTools; Chrome opens its own window.
+          if (!inspected) { return false; }
           id tools = ToolsForContents(inspected);
+          // A page in a window Chrome draws, such as an extension's pop-up window, isn't Arc's: Chrome shows it.
+          if (!tools) { return arc::AppKnowsPage(inspected); }
           [tools didShowFrontend:frontend docked:docked];
+          return true;
         });
   }
   return self;

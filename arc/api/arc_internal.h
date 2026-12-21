@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "base/auto_reset.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/time/time.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -67,11 +68,17 @@ ARC_EXPORT @interface ArcBrowserContextID : NSObject
 @property(nonatomic, readonly) BOOL isIncognito;
 @end
 
+@class ArcWebContents;
 ARC_EXPORT @interface ArcBrowserContext : NSObject
 // The one wrapper for |profile| (created on first use, owned by the profile's user data).
 + (instancetype)wrapperForProfile:(Profile*)profile;
 // nullptr once the profile is gone.
 - (Profile*)profile;
+// The profile to open a window in. An incognito context whose profile went away with its last window gets a new one.
+- (Profile*)profileForNewBrowser;
+// Pages without a window, closed when the profile goes away.
+- (void)trackOwnedContents:(ArcWebContents*)contents;
+- (void)closeLater:(std::unique_ptr<content::WebContents>)contents;
 @property(nonatomic, readonly) ArcBrowserContextID* id;
 // Per-profile service wrapper of |className| (preferences, history, ...), created once.
 - (id)serviceNamed:(NSString*)className;
@@ -130,6 +137,8 @@ BOOL ArcSessionsDidInsertWebContents(ArcBrowser* browser, content::WebContents* 
 // profiles. Binding itself needs no initialized Chrome globals or UI task runner.
 namespace arc {
 void InstallExtensionProfileInitializationHook();
+// Held while the app itself selects a tab, so that it isn't asked to show the tab it just chose.
+base::AutoReset<bool> AppSelectsTab();
 // Lets the app decide where links open. Only for a browser hosted by the app.
 void InstallLinkOpening();
 }
@@ -158,6 +167,8 @@ void ArcCancelURLLoad(ArcURLLoadCancellationToken* token);
 ARC_EXPORT @interface ArcWebContents : NSObject
 + (instancetype)wrapperForWebContents:(content::WebContents*)contents;
 + (instancetype)createWithProfile:(Profile*)profile configuration:(id)configuration;
+// Closes the page if no window has taken it.
+- (void)closeIfOwned;
 - (content::WebContents*)webContents;
 - (std::unique_ptr<content::WebContents>)takeOwnedWebContents;
 - (BOOL)foregroundForInsertion;
