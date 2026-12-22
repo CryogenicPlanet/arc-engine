@@ -3,10 +3,13 @@
 #include "arc/browser/ui_notifications.h"
 
 #import "arc/api/arc_internal.h"
+#include "base/apple/foundation_util.h"
 #include "base/functional/bind.h"
+#include "base/time/time.h"
 #include "net/base/auth.h"
 #include "chrome/browser/notifications/notification_platform_bridge.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
+#include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 
@@ -39,11 +42,26 @@ bool PageHasKeyboard(content::WebContents* contents) {
   return view && [focused isKindOfClass:[NSView class]] && [static_cast<NSView*>(focused) isDescendantOf:view];
 }
 
+// ArcMod's app side (mods/local/SafariStreaming.m) keeps the sign-ins of some sites in Safari's engine, one store for
+// each profile, and clears the same there. "profile" is the name of the profile's folder.
+void BrowsingDataCleared(Profile* profile, bool site_data, bool cache, base::Time since) {
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:@"ArcModBrowsingDataCleared"
+                    object:nil
+                  userInfo:@{
+                    @"profile" : base::apple::FilePathToNSString(profile->GetBaseName()),
+                    @"siteData" : @(site_data),
+                    @"cache" : @(cache),
+                    @"since" : since.is_null() ? NSDate.distantPast : since.ToNSDate(),
+                  }];
+}
+
 }  // namespace
 
 __attribute__((constructor)) static void InstallArcHostUIHooks() {
   arcmod::GetActivateContentsHook() = base::BindRepeating(&ActivateContents);
   arcmod::GetPageHasKeyboardHook() = base::BindRepeating(&PageHasKeyboard);
+  arcmod::GetBrowsingDataClearedHook() = base::BindRepeating(&BrowsingDataCleared);
   arcmod::GetJavaScriptDialogManagerHook() = base::BindRepeating(&arc::GetJavaScriptDialogManager);
   arcmod::GetContextMenuHook() = base::BindRepeating(&arc::ShowContextMenu);
   arcmod::GetPermissionPromptHook() = base::BindRepeating(

@@ -817,10 +817,24 @@ index c33be69016..06181a34c0 100644
      theme->background_position =
          GetNewTabBackgroundPositionCSS(*theme_provider);
 diff --git a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
-index 3bb00569eb..d8e50bbbed 100644
+index 3bb00569eb..81b2afc636 100644
 --- a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
 +++ b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
-@@ -88,7 +88,10 @@ void NotifyBrowserViewCustomEvent(tabs::TabInterface* tab,
+@@ -18,11 +18,13 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/notimplemented.h"
+ #include "base/values.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/browsing_data/browsing_data_important_sites_util.h"
+ #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
+ #include "chrome/browser/browsing_data/counters/browsing_data_counter_factory.h"
+ #include "chrome/browser/browsing_data/counters/browsing_data_counter_utils.h"
+ #include "chrome/browser/history/web_history_service_factory.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/sync/sync_service_factory.h"
+@@ -88,7 +90,10 @@ void NotifyBrowserViewCustomEvent(tabs::TabInterface* tab,
    ui::TrackedElement* const browser_element =
        ui::ElementTracker::GetElementTracker()->GetUniqueElement(
            kBrowserViewElementId, context);
@@ -832,6 +846,34 @@ index 3bb00569eb..d8e50bbbed 100644
    ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(browser_element,
                                                                  event_type);
  }
+@@ -280,6 +285,27 @@ void ClearBrowsingDataHandler::HandleClearBrowsingData(
+   browsing_data::TimePeriod time_period =
+       static_cast<browsing_data::TimePeriod>(period_selected);
+ 
++  // ArcMod: the app keeps some sites' data in Safari's engine and clears it too.
++  // Also when this page has been closed by then.
++  const bool site_data =
++      (remove_mask & content::BrowsingDataRemover::DATA_TYPE_COOKIES) != 0;
++  const bool cache =
++      (remove_mask & content::BrowsingDataRemover::DATA_TYPE_CACHE) != 0;
++  if (!arcmod::GetBrowsingDataClearedHook().is_null() &&
++      (site_data || cache) && !profile_->IsOffTheRecord()) {
++    callback = std::move(callback).Then(base::BindOnce(
++        [](base::WeakPtr<Profile> cleared_profile, bool cleared_site_data,
++           bool cleared_cache, base::Time since) {
++          if (cleared_profile) {
++            arcmod::GetBrowsingDataClearedHook().Run(cleared_profile.get(),
++                                                     cleared_site_data,
++                                                     cleared_cache, since);
++          }
++        },
++        profile_->GetWeakPtr(), site_data, cache,
++        browsing_data::CalculateBeginDeleteTime(time_period)));
++  }
++
+   browsing_data_important_sites_util::Remove(
+       remove_mask, origin_mask, time_period,
+       content::BrowsingDataFilterBuilder::Create(
 diff --git a/components/favicon/core/favicon_handler.cc b/components/favicon/core/favicon_handler.cc
 index 181add09d4..991faefcb5 100644
 --- a/components/favicon/core/favicon_handler.cc

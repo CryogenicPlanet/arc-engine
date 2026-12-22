@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..5017333fe8
+index 0000000000..8fc67f2d70
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,358 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -21,6 +21,7 @@ index 0000000000..5017333fe8
 +#include "base/functional/callback_helpers.h"
 +#include "base/no_destructor.h"
 +#include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
 +#include "content/public/browser/page_navigator.h"
 +#include "net/base/auth.h"
 +#include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -256,6 +257,15 @@ index 0000000000..5017333fe8
 +using PageHasKeyboardHook = base::RepeatingCallback<bool(content::WebContents*)>;
 +inline PageHasKeyboardHook& GetPageHasKeyboardHook() {
 +  static base::NoDestructor<PageHasKeyboardHook> hook;
++  return *hook;
++}
++
++// The user deleted cookies and site data, or cached files, of a profile on the settings page, and Chromium is done.
++// |since|: the start of the chosen time range, null for all time.
++using BrowsingDataClearedHook =
++    base::RepeatingCallback<void(Profile*, bool site_data, bool cache, base::Time since)>;
++inline BrowsingDataClearedHook& GetBrowsingDataClearedHook() {
++  static base::NoDestructor<BrowsingDataClearedHook> hook;
 +  return *hook;
 +}
 +
