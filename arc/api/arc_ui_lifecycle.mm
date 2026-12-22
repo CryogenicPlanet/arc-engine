@@ -3,6 +3,7 @@
 #include "arc/browser/ui_hooks.h"
 
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -70,7 +71,7 @@ class HostInfoBarBridge : public content::WebContentsObserver,
   // On the next UI turn, when the canonical wrapper has finished registering its identity. Creation runs before the
   // app sets its UI delegate, and setting it calls this again.
   void ShowWaiting() {
-    told_shareable_ = false;
+    told_shareable_.reset();
     UpdateShareableSoon();
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
         base::BindOnce(&HostInfoBarBridge::Replay, weak_factory_.GetWeakPtr()));
@@ -163,7 +164,7 @@ class HostInfoBarBridge : public content::WebContentsObserver,
     }
     ArcWebContents* owner = owner_;
     id<HostLifecycleUI> delegate = Delegate(owner);
-    if (shareable == told_shareable_ ||
+    if (told_shareable_ == shareable ||
         ![delegate respondsToSelector:@selector(webContents:onShareThisTabStateChanged:)]) {
       return;
     }
@@ -171,7 +172,7 @@ class HostInfoBarBridge : public content::WebContentsObserver,
     [delegate webContents:owner onShareThisTabStateChanged:shareable];
   }
   void Reset() {
-    told_shareable_ = false;
+    told_shareable_.reset();
     weak_factory_.InvalidateWeakPtrs();
     observation_.Reset();
     for (auto& [key, entry] : entries_) { entry.live->bar.reset(); }
@@ -179,7 +180,8 @@ class HostInfoBarBridge : public content::WebContentsObserver,
   }
   __weak ArcWebContents* owner_ = nil;
   std::map<uintptr_t, InfoBarEntry> entries_;
-  bool told_shareable_ = false;
+  // What the current UI delegate was told. Empty until its first update, so that a new one also hears a NO.
+  std::optional<bool> told_shareable_;
   base::ScopedObservation<infobars::InfoBarManager, infobars::InfoBarManager::Observer> observation_{this};
   base::WeakPtrFactory<HostInfoBarBridge> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();
