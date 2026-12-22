@@ -12,6 +12,7 @@ class RenderWidgetHost;
 class WebContents;
 struct ContextMenuParams;
 }
+namespace infobars { class InfoBar; }
 namespace ui { class MenuModel; }
 
 void ArcUIWebContentsCreated(content::WebContents* contents);
@@ -19,6 +20,8 @@ void ArcUIWebContentsCreated(content::WebContents* contents);
 namespace arc {
 // Shows the app the infobars a page already had before the app took it on.
 void ShowWaitingInfoBars(content::WebContents* contents);
+// Whether |bar| is a tab-sharing bar that offers to share its own tab instead.
+bool CanShareTabInstead(infobars::InfoBar* bar);
 bool ShowHungRendererDialog(content::WebContents* contents, content::RenderWidgetHost* widget,
                             base::RepeatingClosure restarter);
 bool HideHungRendererDialog(content::WebContents* contents, content::RenderWidgetHost* widget);

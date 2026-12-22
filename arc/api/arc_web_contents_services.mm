@@ -2,6 +2,7 @@
 // gestures, rendering bootstrap, accessibility override and freezing votes.
 
 #import "arc/api/arc_internal.h"
+#include "arc/browser/ui_hooks.h"
 
 #include <memory>
 #include <optional>
@@ -389,8 +390,17 @@ translate::TranslateManager* TranslateManagerFor(content::WebContents* contents)
 // Moves the running tab capture to this tab ("Share this tab instead").
 - (void)shareThisTab {
   content::WebContents* contents = [self webContents];
-  if (TabSharingInfoBarDelegate* delegate = contents ? TabSharingDelegateFor(contents) : nullptr) {
-    delegate->ShareThisTabInstead();
+  infobars::ContentInfoBarManager* manager =
+      contents ? infobars::ContentInfoBarManager::FromWebContents(contents) : nullptr;
+  if (!manager) {
+    return;
+  }
+  // The app also draws its button on the tab that is shared already, where this does nothing.
+  for (infobars::InfoBar* infobar : manager->infobars()) {
+    if (arc::CanShareTabInstead(infobar)) {
+      static_cast<TabSharingInfoBarDelegate*>(infobar->delegate())->ShareThisTabInstead();
+      return;
+    }
   }
 }
 

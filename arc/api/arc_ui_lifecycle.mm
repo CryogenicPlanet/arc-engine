@@ -10,6 +10,9 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/hang_monitor/hang_crash_dump.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+#include "chrome/browser/ui/tab_sharing/tab_sharing_infobar_delegate.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/confirm_infobar_delegate.h"
 #include "components/infobars/core/infobar.h"
@@ -31,6 +34,7 @@
 - (void)webContents:(ArcWebContents*)contents willCloseConfirmInfobar:(ArcConfirmInfobar*)infobar;
 - (BOOL)webContents:(ArcWebContents*)contents showHungRendererDialog:(ArcHungRendererDialog*)dialog;
 - (void)webContentsHideHungRendererDialog:(ArcWebContents*)contents;
+- (void)webContents:(ArcWebContents*)contents onShareThisTabStateChanged:(BOOL)shareable;
 @end
 
 namespace {
@@ -66,10 +70,16 @@ class HostInfoBarBridge : public content::WebContentsObserver,
   // On the next UI turn, when the canonical wrapper has finished registering its identity. Creation runs before the
   // app sets its UI delegate, and setting it calls this again.
   void ShowWaiting() {
+    told_shareable_ = false;
+    UpdateShareableSoon();
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
         base::BindOnce(&HostInfoBarBridge::Replay, weak_factory_.GetWeakPtr()));
   }
   void OnInfoBarAdded(infobars::InfoBar* bar) override {
+    if (bar->delegate()->GetIdentifier() == infobars::InfoBarDelegate::TAB_SHARING_INFOBAR_DELEGATE) {
+      UpdateShareableSoon();
+      return;
+    }
     if (!bar->delegate()->AsConfirmInfoBarDelegate()) { return; }
     const uintptr_t key = reinterpret_cast<uintptr_t>(bar);
     if (entries_.contains(key)) { return; }
@@ -96,6 +106,10 @@ class HostInfoBarBridge : public content::WebContentsObserver,
     [delegate webContents:owner willShowConfirmInfobar:wrapper];
   }
   void OnInfoBarRemoved(infobars::InfoBar* bar, bool) override {
+    if (bar->delegate()->GetIdentifier() == infobars::InfoBarDelegate::TAB_SHARING_INFOBAR_DELEGATE) {
+      UpdateShareableSoon();
+      return;
+    }
     const auto found = entries_.find(reinterpret_cast<uintptr_t>(bar));
     if (found == entries_.end()) { return; }
     auto entry = std::move(found->second);
@@ -130,7 +144,34 @@ class HostInfoBarBridge : public content::WebContentsObserver,
       if (bar) { weak->OnInfoBarAdded(bar.get()); }
     }
   }
+  // Chrome replaces the bars of all tabs in one go, and marks the shared tab as captured after that. So this looks at
+  // the result on the next UI turn.
+  void UpdateShareableSoon() {
+    content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
+        base::BindOnce(&HostInfoBarBridge::UpdateShareable, weak_factory_.GetWeakPtr()));
+  }
+  // While a page shares a tab, Arc draws "Share this tab instead" on the tabs this says YES for. Arc's engine says it
+  // for the shared tab too, and not for the page that does the sharing.
+  void UpdateShareable() {
+    if (!observation_.IsObserving()) { return; }
+    bool shareable = false;
+    for (const auto& bar : observation_.GetSource()->infobars()) {
+      if (bar->delegate()->GetIdentifier() != infobars::InfoBarDelegate::TAB_SHARING_INFOBAR_DELEGATE) { continue; }
+      shareable = shareable || arc::CanShareTabInstead(bar.get()) ||
+          MediaCaptureDevicesDispatcher::GetInstance()->GetMediaStreamCaptureIndicator()->IsBeingMirrored(
+              web_contents());
+    }
+    ArcWebContents* owner = owner_;
+    id<HostLifecycleUI> delegate = Delegate(owner);
+    if (shareable == told_shareable_ ||
+        ![delegate respondsToSelector:@selector(webContents:onShareThisTabStateChanged:)]) {
+      return;
+    }
+    told_shareable_ = shareable;
+    [delegate webContents:owner onShareThisTabStateChanged:shareable];
+  }
   void Reset() {
+    told_shareable_ = false;
     weak_factory_.InvalidateWeakPtrs();
     observation_.Reset();
     for (auto& [key, entry] : entries_) { entry.live->bar.reset(); }
@@ -138,6 +179,7 @@ class HostInfoBarBridge : public content::WebContentsObserver,
   }
   __weak ArcWebContents* owner_ = nil;
   std::map<uintptr_t, InfoBarEntry> entries_;
+  bool told_shareable_ = false;
   base::ScopedObservation<infobars::InfoBarManager, infobars::InfoBarManager::Observer> observation_{this};
   base::WeakPtrFactory<HostInfoBarBridge> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();
@@ -241,6 +283,13 @@ void ArcUIWebContentsCreated(content::WebContents* contents) {
   HostInfoBarBridge::FromWebContents(contents)->Initialize();
 }
 namespace arc {
+bool CanShareTabInstead(infobars::InfoBar* bar) {
+  if (bar->delegate()->GetIdentifier() != infobars::InfoBarDelegate::TAB_SHARING_INFOBAR_DELEGATE) { return false; }
+  // The delegate has no such button on the tabs that share or are shared, and asking for its state would crash.
+  auto* delegate = static_cast<TabSharingInfoBarDelegate*>(bar->delegate());
+  return (delegate->GetButtons() & TabSharingInfoBarDelegate::kShareThisTabInstead) &&
+      delegate->IsButtonEnabled(TabSharingInfoBarDelegate::kShareThisTabInstead);
+}
 void ShowWaitingInfoBars(content::WebContents* contents) {
   auto* bridge = contents ? HostInfoBarBridge::FromWebContents(contents) : nullptr;
   if (bridge) { bridge->ShowWaiting(); }
