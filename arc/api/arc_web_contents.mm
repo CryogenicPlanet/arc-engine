@@ -302,6 +302,7 @@ struct CoreSecuritySnapshot {
 - (void)webContents:(ArcWebContents*)contents willExternallyNavigate:(NSUInteger)direction;
 - (void)webContents:(ArcWebContents*)contents didConsumeKey:(int)key withModifierFlags:(int)flags
     underlyingEventType:(NSUInteger)type;
+- (void)webContents:(ArcWebContents*)contents onCopyLinkToContextMenu:(NSString*)link;
 @end
 
 // The stored bridge survives nil unregister. Every nonnil delegate assignment
@@ -886,6 +887,17 @@ ArcWebContents* ExistingWrapper(content::WebContents* contents) {
   auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;
   return data ? (data->wrapper ?: data->weak_wrapper) : nil;
 }
+
+// Tells the page's UI delegate later, if the app still has both then.
+void PostToUIDelegate(content::WebContents* contents, void (^deliver)(ArcWebContents*, id<CoreContentsDelegate>)) {
+  __weak ArcWebContents* weak_owner = ExistingWrapper(contents);
+  __weak CoreUIDelegateBridge* weak_bridge = [weak_owner coreUIDelegateBridge];
+  PostCoreUI(^{
+    ArcWebContents* owner __attribute__((objc_precise_lifetime)) = weak_owner;
+    CoreUIDelegateBridge* bridge __attribute__((objc_precise_lifetime)) = weak_bridge;
+    if (owner && bridge.delegate) { deliver(owner, bridge.delegate); }
+  });
+}
 }  // namespace
 
 namespace arc {
@@ -899,14 +911,19 @@ bool CanSwipeOutOfPage(content::WebContents* contents, bool forward) {
 
 // Arc closes the tab here, which must not happen inside the swipe's own event.
 void SwipeOutOfPage(content::WebContents* contents, bool forward) {
-  __weak ArcWebContents* weak_owner = ExistingWrapper(contents);
-  __weak CoreUIDelegateBridge* weak_bridge = [weak_owner coreUIDelegateBridge];
-  PostCoreUI(^{
-    ArcWebContents* owner __attribute__((objc_precise_lifetime)) = weak_owner;
-    CoreUIDelegateBridge* bridge __attribute__((objc_precise_lifetime)) = weak_bridge;
-    id<CoreContentsDelegate> delegate = bridge.delegate;
-    if (owner && [delegate respondsToSelector:@selector(webContents:willExternallyNavigate:)]) {
+  PostToUIDelegate(contents, ^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+    if ([delegate respondsToSelector:@selector(webContents:willExternallyNavigate:)]) {
       [delegate webContents:owner willExternallyNavigate:forward ? 1 : 0];
+    }
+  });
+}
+
+// Arc then offers its own kind of link to the text, a quote.
+void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& link) {
+  NSString* text = base::SysUTF8ToNSString(link);
+  PostToUIDelegate(contents, ^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+    if ([delegate respondsToSelector:@selector(webContents:onCopyLinkToContextMenu:)]) {
+      [delegate webContents:owner onCopyLinkToContextMenu:text];
     }
   });
 }

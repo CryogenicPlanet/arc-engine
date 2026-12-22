@@ -140,6 +140,7 @@ __attribute__((constructor)) static void InstallArcHostUIHooks() {
   arcmod::GetContextMenuHook() = base::BindRepeating(&arc::ShowContextMenu);
   arcmod::GetCanSwipeOutOfPageHook() = base::BindRepeating(&arc::CanSwipeOutOfPage);
   arcmod::GetSwipeOutOfPageHook() = base::BindRepeating(&arc::SwipeOutOfPage);
+  arcmod::GetLinkToHighlightCopiedHook() = base::BindRepeating(&arc::DidCopyLinkToHighlight);
   arcmod::GetPermissionPromptHook() = base::BindRepeating(
       [](content::WebContents* contents, void* delegate) {
         return arc::CreatePermissionPrompt(contents,
