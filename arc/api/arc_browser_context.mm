@@ -383,14 +383,19 @@ ArcBrowserContext* ArcContextForProfile(Profile* profile, NSUInteger type) {
 }
 
 // Returns the loaded profile in the user data dir named |name| ("Default", "Profile 1", ...), or its
-// off-the-record profile for the incognito type. nil if it isn't loaded.
+// off-the-record profile for the incognito type. nil if it isn't loaded, except for "Default": the app stops if it can't
+// get that one, and Chromium only loads the profile used last and those with a window open at the last quit.
 - (ArcBrowserContext*)getBrowserContext:(NSString*)name type:(NSUInteger)type {
   if (type != kBrowserContextTypeRegular && type != kBrowserContextTypeIncognito) {
     return nil;
   }
   ProfileManager* manager = g_browser_process->profile_manager();
-  Profile* profile =
-      manager->GetProfileByPath(manager->user_data_dir().Append(base::SysNSStringToUTF8(name)));
+  const base::FilePath path = manager->user_data_dir().Append(base::SysNSStringToUTF8(name));
+  Profile* profile = manager->GetProfileByPath(path);
+  if (!profile && path.BaseName() == ProfileManager::GetInitialProfileDir() &&
+      manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path)) {
+    profile = manager->GetProfile(path);
+  }
   if (!profile) {
     return nil;
   }
