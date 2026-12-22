@@ -255,27 +255,30 @@ async function cdm(m) {
   throw new TypeError(`unknown ${m.op}`);
 }
 
+// What sessions do starts in order, but doesn't wait for the one before: WebKit
+// never answers a second request for a key that its MediaKeys already asked for.
+const sessionOps = ['cdm.create', 'cdm.update', 'cdm.close', 'cdm.remove'];
 let queue = Promise.resolve();
 window.relay = (m) => {
   if (m.op.startsWith('cdm.')) {
     // In order among themselves, and apart from the media queue: keys
     // usually come before any media.
     const of = generation;
-    cdmQueue = cdmQueue.then(() => cdm(m)).then(
-        (result) => {
-          if (m.seq !== undefined) {
-            post({op: 'cdm.reply', cdm: m.cdm, seq: m.seq, ok: true,
-                  ...result});
-          }
-        },
-        (e) => {
-          if (m.seq !== undefined) {
-            post({op: 'cdm.reply', cdm: m.cdm, seq: m.seq, ok: false,
-                  name: e && e.name || 'Error', error: String(e)});
-          } else {
-            fail(`${m.op}: ${e}`, of);
-          }
-        });
+    cdmQueue = cdmQueue.then(() => {
+      const done = cdm(m).then((result) => {
+        if (m.seq !== undefined) {
+          post({op: 'cdm.reply', cdm: m.cdm, seq: m.seq, ok: true, ...result});
+        }
+      }, (e) => {
+        if (m.seq !== undefined) {
+          post({op: 'cdm.reply', cdm: m.cdm, seq: m.seq, ok: false,
+                name: e && e.name || 'Error', error: String(e)});
+        } else {
+          fail(`${m.op}: ${e}`, of);
+        }
+      });
+      return sessionOps.includes(m.op) ? undefined : done;
+    });
     return;
   }
   if (m.op === 'reset') {
