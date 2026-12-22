@@ -269,6 +269,11 @@ Profile* LiveIncognitoProfile(Profile* original) {
   if (!_ownedContents) { _ownedContents = [NSHashTable weakObjectsHashTable]; }
   [_ownedContents addObject:contents];
 }
+- (void)returnOwnedContentsToBrowsers {
+  for (ArcWebContents* contents in _ownedContents.allObjects) {
+    if ([contents needsBrowser]) { [contents returnToBrowserSoon]; }
+  }
+}
 // Pages the app made that aren't in a window. Chromium can't destroy a profile that a page still uses.
 - (void)closeOwnedContents {
   for (ArcWebContents* contents in _ownedContents.allObjects) { [contents closeIfOwned]; }

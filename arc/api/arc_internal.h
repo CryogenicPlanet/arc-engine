@@ -6,9 +6,11 @@
 #import <AppKit/AppKit.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/auto_reset.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/time/time.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -78,6 +80,8 @@ ARC_EXPORT @interface ArcBrowserContext : NSObject
 - (Profile*)profileForNewBrowser;
 // Pages without a window, closed when the profile goes away.
 - (void)trackOwnedContents:(ArcWebContents*)contents;
+// Those of them that belong in a window look for one again. For when a new one is ready.
+- (void)returnOwnedContentsToBrowsers __attribute__((objc_direct));
 - (void)closeLater:(std::unique_ptr<content::WebContents>)contents;
 @property(nonatomic, readonly) ArcBrowserContextID* id;
 // Per-profile service wrapper of |className| (preferences, history, ...), created once.
@@ -142,6 +146,11 @@ BOOL ArcSessionsDidInsertWebContents(ArcBrowser* browser, content::WebContents* 
 // extensions: bind the regular-profile observer hook before Chrome initializes
 // profiles. Binding itself needs no initialized Chrome globals or UI task runner.
 namespace arc {
+// Where a copy of a page goes, kept while it waits for its browser.
+struct CopyPlace {
+  base::WeakPtr<content::WebContents> source;
+  base::WeakPtr<content::WebContents> opener;
+};
 void InstallExtensionProfileInitializationHook();
 // Makes |browser| answer again for a page in its tab strip, if no browser or another one does. Returns whether it did.
 bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterface* browser);
@@ -183,6 +192,12 @@ ARC_EXPORT @interface ArcWebContents : NSObject
 // The browser the app gave this page to last. A page without one (a preview) is the app's own, and stays without.
 - (void)setIntendedBrowser:(ArcBrowser*)browser __attribute__((objc_direct));
 - (ArcBrowser*)intendedBrowser __attribute__((objc_direct));
+// Set for a copy until a browser has it.
+- (void)setCopyPlace:(std::optional<arc::CopyPlace>)place __attribute__((objc_direct));
+- (std::optional<arc::CopyPlace>)copyPlace __attribute__((objc_direct));
+// The app selected or focused the page before a browser had it.
+- (void)setWantsToBeActive:(BOOL)wants __attribute__((objc_direct));
+- (BOOL)wantsToBeActive __attribute__((objc_direct));
 // Whether the app gave the page to a browser that doesn't have it.
 - (BOOL)needsBrowser __attribute__((objc_direct));
 - (BOOL)isOnScreen __attribute__((objc_direct));

@@ -34,6 +34,7 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "components/sessions/core/session_id.h"
 #include "components/tabs/public/tab_interface.h"
@@ -143,6 +144,7 @@ void ReleaseMovedPage(content::WebContents* contents);
 - (void)didInsertWebContents:(content::WebContents*)contents active:(BOOL)active
               notifyCreated:(BOOL)notifyCreated __attribute__((objc_direct));
 - (BOOL)isGone __attribute__((objc_direct));
+- (BOOL)isClosing __attribute__((objc_direct));
 - (BOOL)canTake:(ArcWebContents*)page __attribute__((objc_direct));
 - (void)takePage:(ArcWebContents*)contents active:(BOOL)active __attribute__((objc_direct));
 - (void)keepWaiting:(ArcWebContents*)page __attribute__((objc_direct));
@@ -188,6 +190,11 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
                 object:retained];
             [retained letWaitingPagesGo];
           }
+        }, weak_wrapper));
+    cancel_subscription_ = browser->RegisterBrowserCloseCancelled(base::BindRepeating(
+        [](ArcBrowser* __weak wrapper, BrowserWindowInterface*, BrowserWindowInterface::ClosingStatus) {
+          ArcBrowser* retained = wrapper;
+          [retained placeWaitingPagesSoon];
         }, weak_wrapper));
   }
   void OnTabStripModelChanged(TabStripModel* tabs, const TabStripModelChange& change,
@@ -298,6 +305,7 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
  private:
   __weak ArcBrowser* wrapper_;
   base::CallbackListSubscription close_subscription_;
+  base::CallbackListSubscription cancel_subscription_;
 };
 // The native API reports cancellation, rather than whether closure succeeded.
 // Keep transport independent of the Objective-C wrapper: already queued
@@ -556,6 +564,8 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 - (void)setWindow:(NSWindow*)window {
   if (_browser) {
     static_cast<arc::ArcBrowserWindow*>(_browser->GetWindow())->SetNativeWindow(gfx::NativeWindow(window));
+    // A page shown in this window before it had a browser may have none.
+    if (window) { [_context returnOwnedContentsToBrowsers]; }
   }
 }
 - (BOOL)isEqual:(id)other { return self == other; }
@@ -596,24 +606,38 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 }
 - (void)takeOwnershipOfWebContents:(ArcWebContents*)contents {
   [contents setIntendedBrowser:self];
+  [contents setCopyPlace:std::nullopt];
   [self takePage:contents active:[contents foregroundForInsertion]];
 }
 - (BOOL)isGone { return !_browser || _browser->IsDeleteScheduled(); }
+// Closing its pages, or asking them whether it may close. That can take a while, and can still be cancelled.
+- (BOOL)isClosing {
+  return _browser->GetTabStripModel()->closing_all() || _browser->capabilities()->IsAttemptingToCloseBrowser();
+}
 // Chromium quits if a page is added or taken away while the tab strip is changing, such as when the app answers a
-// closing page by opening another. A page added while the window closes all of its pages would be closed with them.
+// closing page by opening another. A page added while the window closes would be closed with it.
 - (BOOL)canTake:(ArcWebContents*)page {
   if ([self isGone]) { return NO; }
   const TabStripModel* tabs = _browser->GetTabStripModel();
   content::WebContents* native = [page webContents];
   tabs::TabInterface* tab = native ? tabs::TabInterface::MaybeGetFromContents(native) : nullptr;
   BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
-  return !tabs->closing_all() && !tabs->IsChanging() && !(source && source->GetTabStripModel()->IsChanging());
+  return ![self isClosing] && !tabs->IsChanging() && !(source && source->GetTabStripModel()->IsChanging());
 }
 // Adds or moves a page to this browser. If that isn't possible now, the page waits, because the app doesn't ask again:
 // a page without a browser stays on screen, but its links, shortcuts and full screen do nothing.
 - (void)takePage:(ArcWebContents*)contents active:(BOOL)active {
   if ([self isGone]) {
     LOG(ERROR) << "Arc: a page was given to a window that is gone";
+    [contents returnToBrowserSoon];
+    return;
+  }
+  // Every page the app gives a browser comes through here, so this is where an incognito page is kept out of an ordinary
+  // window, which would write its address to the history of open tabs.
+  content::WebContents* native = [contents webContents];
+  if (!native) { return; }
+  if (Profile::FromBrowserContext(native->GetBrowserContext()) != _browser->GetProfile()) {
+    LOG(ERROR) << "Arc: a page was given to a window of another profile; not added";
     [contents returnToBrowserSoon];
     return;
   }
@@ -625,18 +649,38 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   }
   TabStripModel* target = _browser->GetTabStripModel();
   const base::AutoReset<bool> placing(&g_app_is_placing_page, true);
+  const auto copy = [contents copyPlace];
+  [contents setCopyPlace:std::nullopt];
+  [contents setWantsToBeActive:NO];
   if (auto created = [contents takeOwnedWebContents]) {
-    target->InsertWebContentsAt(-1, std::move(created), active ? ADD_ACTIVE : 0);
+    if (!copy) {
+      target->InsertWebContentsAt(-1, std::move(created), active ? ADD_ACTIVE : 0);
+      return;
+    }
+    const int source_index = copy->source ? target->GetIndexOfWebContents(copy->source.get()) : TabStripModel::kNoTab;
+    const bool beside = source_index != TabStripModel::kNoTab;
+    const gfx::Size size = native->GetSize();
+    const base::WeakPtr<content::WebContents> inserted = native->GetWeakPtr();
+    target->InsertWebContentsAt(beside ? source_index + 1 : -1, std::move(created),
+                                ADD_INHERIT_OPENER | (active ? ADD_ACTIVE : 0),
+                                beside ? target->GetTabGroupForTab(source_index) : std::nullopt);
+    if (!inserted) { return; }
+    inserted->Resize(gfx::Rect(size));
+    // The tab that was active when the app asked, if it waited.
+    const int index = target->GetIndexOfWebContents(inserted.get());
+    const int opener = copy->opener ? target->GetIndexOfWebContents(copy->opener.get()) : TabStripModel::kNoTab;
+    if (index != TabStripModel::kNoTab && opener != TabStripModel::kNoTab && opener != index) {
+      target->SetOpenerOfTabAt(index, target->GetTabAtIndex(opener));
+    }
     return;
   }
   // A page that is already in a window moves here, still running: Little Arc's "Open in Space", for example.
   // Native 437b014 makes the same checks, appends it, and activates it only in an empty browser.
-  content::WebContents* native = [contents webContents];
-  tabs::TabInterface* tab = native ? tabs::TabInterface::MaybeGetFromContents(native) : nullptr;
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(native);
   BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
-  if (!source || source == _browser.get() || source->GetProfile() != _browser->GetProfile()) {
+  if (!source || source == _browser.get()) {
     LOG(ERROR) << "Arc: can't move a page to this browser: "
-               << (!source ? "it isn't in a browser" : source == _browser.get() ? "it's already there" : "different profile");
+               << (!source ? "it isn't in a browser" : "it's already there");
     return;
   }
   TabStripModel* from = source->GetTabStripModel();
@@ -654,21 +698,14 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 }
 // Arc's engine (recorded 2026-12-22): a copy goes right after its page, in the same browser and tab group. It isn't
 // active, the active tab becomes its opener, it keeps the page's size, and the app isn't told about a new tab: it asked
-// for the copy, and gives it to no browser itself.
+// for the copy, and gives it to no browser itself. All of that still holds for a copy that has to wait.
 - (void)takeCopy:(ArcWebContents*)copy ofPage:(ArcWebContents*)page {
+  content::WebContents* source = [page webContents];
+  content::WebContents* active = _browser->GetTabStripModel()->GetActiveWebContents();
   [copy setIntendedBrowser:self];
-  if (![self canTake:copy]) {
-    [self takePage:copy active:NO];
-    return;
-  }
-  TabStripModel* tabs = _browser->GetTabStripModel();
-  const int index = tabs->GetIndexOfWebContents([page webContents]);
-  const gfx::Size size = [page webContents]->GetSize();
-  const base::AutoReset<bool> placing(&g_app_is_placing_page, true);
-  tabs->InsertWebContentsAt(index == TabStripModel::kNoTab ? -1 : index + 1, [copy takeOwnedWebContents],
-                            ADD_INHERIT_OPENER,
-                            index == TabStripModel::kNoTab ? std::nullopt : tabs->GetTabGroupForTab(index));
-  if (content::WebContents* native = [copy webContents]) { native->Resize(gfx::Rect(size)); }
+  [copy setCopyPlace:arc::CopyPlace{source->GetWeakPtr(), active ? active->GetWeakPtr() : nullptr}];
+  [copy webContents]->Resize(gfx::Rect(source->GetSize()));
+  [self takePage:copy active:NO];
 }
 // In a new task, because the tab strip can't change while it reports a change.
 - (void)placeWaitingPagesSoon {
@@ -696,7 +733,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     }
   }
   // The end of a close is reported, but the end of a change that shows a dialog isn't.
-  if (_waitingPages.count && ![self isGone] && !_browser->GetTabStripModel()->closing_all()) {
+  if (_waitingPages.count && ![self isGone] && ![self isClosing]) {
     __weak ArcBrowser* weak_self = self;
     content::GetUIThreadTaskRunner({})->PostDelayedTask(FROM_HERE, base::BindOnce(^{
       ArcBrowser* browser __attribute__((objc_precise_lifetime)) = weak_self;
@@ -706,7 +743,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 }
 - (void)keepWaiting:(ArcWebContents*)page {
   if (!_waitingPages) { _waitingPages = [NSPointerArray weakObjectsPointerArray]; }
-  [_waitingPages addPointer:(__bridge void*)page];
+  if (![_waitingPages.allObjects containsObject:page]) { [_waitingPages addPointer:(__bridge void*)page]; }
 }
 // This window closed after all. A page that is on screen goes to the window that shows it.
 - (void)letWaitingPagesGo {
@@ -715,11 +752,13 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   for (ArcWebContents* page in pages) { [page returnToBrowserSoon]; }
 }
 // For a page that comes later than the app asked. The person may have selected another tab since, so it becomes the
-// active one only if it's on screen and the active one isn't.
+// active one only if it's on screen and the active one isn't. A copy starts out behind its page, so the app also has to
+// have selected it.
 - (void)takeLatePage:(ArcWebContents*)page {
   content::WebContents* active = [self isGone] ? nullptr : _browser->GetTabStripModel()->GetActiveWebContents();
   const BOOL shows_active = active && [[ArcWebContents wrapperForWebContents:active] isOnScreen];
-  [self takePage:page active:[page isOnScreen] && !shows_active];
+  const BOOL selected = ![page copyPlace] || [page wantsToBeActive];
+  [self takePage:page active:selected && [page isOnScreen] && !shows_active];
   [page fitPageToView];
 }
 // The browser of the window that shows a page, or |intended| if no window does.

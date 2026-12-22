@@ -863,6 +863,8 @@ uint64_t NextDiagnosticID() {
   BOOL _belongsInBrowser;
   BOOL _isReturningToBrowser;
   BOOL _reportedNoBrowser;
+  std::optional<arc::CopyPlace> _copyPlace;
+  BOOL _wantsToBeActive;
 }
 @synthesize title = _title, url = _url, selectedText = _selectedText, favicon = _favicon;
 @synthesize isLoading = _isLoading, loadProgress = _loadProgress, isReadyToDisplay = _isReadyToDisplay;
@@ -948,6 +950,10 @@ uint64_t NextDiagnosticID() {
   _belongsInBrowser = YES;
 }
 - (ArcBrowser*)intendedBrowser { return _intendedBrowser; }
+- (void)setCopyPlace:(std::optional<arc::CopyPlace>)place { _copyPlace = std::move(place); }
+- (std::optional<arc::CopyPlace>)copyPlace { return _copyPlace; }
+- (void)setWantsToBeActive:(BOOL)wants { _wantsToBeActive = wants; }
+- (BOOL)wantsToBeActive { return _wantsToBeActive || _hasFocus; }
 - (BOOL)needsBrowser {
   if (!_belongsInBrowser || !_contents || _closing || _contents->IsBeingDestroyed()) { return NO; }
   if (_ownedContents) { return YES; }
@@ -964,6 +970,7 @@ uint64_t NextDiagnosticID() {
 - (void)fitPageToView {
   NSView* view = _contents ? _contents->GetNativeView().GetNativeNSView() : nil;
   NSView* host = view.superview;
+  if (!host) { return; }
   if (host == _hostView || [host isMemberOfClass:[WebContentsPaneHostView class]]) { view.frame = host.bounds; }
 }
 // A page on screen without a browser looks fine, but its links, shortcuts and full screen do nothing. However it got

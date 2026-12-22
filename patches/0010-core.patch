@@ -41,41 +41,18 @@ index e472bcf216..0d5908f23c 100644
  };
  
  #endif  // CHROME_BROWSER_UI_BROWSER_WEB_CONTENTS_DELEGATE_BROWSER_WEB_CONTENTS_DELEGATE_H_
-diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
-index 071f220548..7699a8f4b0 100644
---- a/chrome/browser/ui/tabs/tab_strip_model.cc
-+++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -1377,6 +1377,17 @@ void TabStripModel::CloseAllTabs() {
-   CloseTabs(closing_tabs, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
- }
- 
-+void TabStripModel::StopClosingAll() {
-+  if (!closing_all_) {
-+    return;
-+  }
-+  closing_all_ = false;
-+  for (auto& observer : observers_) {
-+    observer.CloseAllTabsStopped(this,
-+                                 TabStripModelObserver::kCloseAllCanceled);
-+  }
-+}
-+
- void TabStripModel::CloseAllTabsInGroup(const tab_groups::TabGroupId& group) {
-   if (!group_model_ || !group_model_->ContainsTabGroup(group) ||
-       IsEphemeralTabGroup(group)) {
 diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
-index 773ec66181..8836f2351b 100644
+index 773ec66181..101b70baaf 100644
 --- a/chrome/browser/ui/tabs/tab_strip_model.h
 +++ b/chrome/browser/ui/tabs/tab_strip_model.h
-@@ -258,6 +258,15 @@ class TabStripModel {
+@@ -258,6 +258,14 @@ class TabStripModel {
    // avoid doing meaningless or unhelpful work.
    bool closing_all() const { return closing_all_; }
  
 +  // ArcMod: ends closing_all() for a window that stays, because its close was
 +  // cancelled or Arc's app keeps it without tabs. Chrome never needs this: its
-+  // windows are gone once their last tab closes. Observers get
-+  // CloseAllTabsStopped with kCloseAllCanceled.
-+  void StopClosingAll();
++  // windows are gone once their last tab closes.
++  void StopClosingAll() { closing_all_ = false; }
 +
 +  // ArcMod: true during a change, when starting another one fails a CHECK.
 +  bool IsChanging() const { return reentrancy_guard_; }
@@ -84,7 +61,7 @@ index 773ec66181..8836f2351b 100644
  
    // Determines if the specified index is contained within the TabStripModel.
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
-index e359e9cc62..5aab5b462c 100644
+index e359e9cc62..8e51f5e5c9 100644
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
 @@ -6,6 +6,7 @@
@@ -95,39 +72,42 @@ index e359e9cc62..5aab5b462c 100644
  #include "base/functional/bind.h"
  #include "base/location.h"
  #include "base/task/single_thread_task_runner.h"
-@@ -93,6 +94,15 @@ std::pair<bool, bool> IsLastWindow(const BrowserWindowInterface* browser) {
+@@ -93,6 +94,18 @@ std::pair<bool, bool> IsLastWindow(const BrowserWindowInterface* browser) {
    return {last_window, last_window_for_profile};
  }
  
 +// ArcMod: a window of Arc's app stays when its close is cancelled, and gets new
-+// tabs later. Not for a window Chrome drew itself.
-+void StopClosingAllInHostedWindow(BrowserWindowInterface* browser) {
++// tabs later. Pages that waited for it hear about that. Not for a window Chrome
++// drew itself.
++void ReportHostedWindowStays(BrowserWindowInterface* browser) {
 +  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
 +      !BrowserWindow::FromBrowser(browser)->AsBrowserView()) {
 +    browser->GetTabStripModel()->StopClosingAll();
++    UnloadController::From(browser)->NotifyWindowCloseCancelled(
++        BrowserWindowInterface::ClosingStatus::kDeniedByUser);
 +  }
 +}
 +
  }  // namespace
  
  ////////////////////////////////////////////////////////////////////////////////
-@@ -459,6 +469,7 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
+@@ -459,6 +472,7 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
    if (!is_attempting_to_close_browser()) {
      if (!proceed) {
        contents->SetClosedByUserGesture(false);
-+      StopClosingAllInHostedWindow(browser_);
++      ReportHostedWindowStays(browser_);
      }
      return proceed;
    }
-@@ -631,6 +642,7 @@ void UnloadController::CancelWindowClose() {
+@@ -631,6 +645,7 @@ void UnloadController::CancelWindowClose() {
    base::RepeatingCallback<void(bool)> on_close_confirmed =
        std::move(on_close_confirmed_);
    TransitionTo(State::kIdle);
-+  StopClosingAllInHostedWindow(browser_);
++  ReportHostedWindowStays(browser_);
    if (previous_state == State::kRunningBeforeUnloadForShutdown ||
        previous_state == State::kBeforeUnloadConfirmed) {
      CHECK(!on_close_confirmed.is_null());
-@@ -686,6 +698,15 @@ void UnloadController::OnTabStripModelChanged(
+@@ -686,6 +701,15 @@ void UnloadController::OnTabStripModelChanged(
  }
  
  void UnloadController::TabStripEmpty() {
