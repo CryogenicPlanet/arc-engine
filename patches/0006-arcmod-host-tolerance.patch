@@ -817,7 +817,7 @@ index c33be69016..06181a34c0 100644
      theme->background_position =
          GetNewTabBackgroundPositionCSS(*theme_provider);
 diff --git a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
-index 3bb00569eb..8ff67a7623 100644
+index 3bb00569eb..3475350748 100644
 --- a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
 +++ b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
 @@ -18,11 +18,13 @@
@@ -846,7 +846,7 @@ index 3bb00569eb..8ff67a7623 100644
    ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(browser_element,
                                                                  event_type);
  }
-@@ -280,6 +285,30 @@ void ClearBrowsingDataHandler::HandleClearBrowsingData(
+@@ -280,6 +285,23 @@ void ClearBrowsingDataHandler::HandleClearBrowsingData(
    browsing_data::TimePeriod time_period =
        static_cast<browsing_data::TimePeriod>(period_selected);
  
@@ -861,17 +861,10 @@ index 3bb00569eb..8ff67a7623 100644
 +      (remove_mask & content::BrowsingDataRemover::DATA_TYPE_CACHE) != 0;
 +  if (!arcmod::GetBrowsingDataClearedHook().is_null() &&
 +      (site_data || cache) && !profile_->IsOffTheRecord()) {
-+    callback = std::move(callback).Then(base::BindOnce(
-+        [](base::WeakPtr<Profile> cleared_profile, bool cleared_site_data,
-+           bool cleared_cache, base::Time since) {
-+          if (cleared_profile) {
-+            arcmod::GetBrowsingDataClearedHook().Run(cleared_profile.get(),
-+                                                     cleared_site_data,
-+                                                     cleared_cache, since);
-+          }
-+        },
-+        profile_->GetWeakPtr(), site_data, cache,
-+        browsing_data::CalculateBeginDeleteTime(time_period)));
++    callback = std::move(callback).Then(
++        arcmod::GetBrowsingDataClearedHook().Run(
++            profile_, site_data, cache,
++            browsing_data::CalculateBeginDeleteTime(time_period)));
 +  }
 +
    browsing_data_important_sites_util::Remove(

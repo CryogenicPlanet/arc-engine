@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..8fc67f2d70
+index 0000000000..bd9d4ab480
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,360 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -260,14 +260,16 @@ index 0000000000..8fc67f2d70
 +  return *hook;
 +}
 +
-+// The user deleted cookies and site data, or cached files, of a profile on the settings page, and Chromium is done.
-+// |since|: the start of the chosen time range, null for all time.
++// The user deletes cookies and site data, or cached files, of a profile on the settings page. Called before Chromium
++// starts, and returns what to run when it's done. |since|: the start of the chosen time range, null for all time.
 +using BrowsingDataClearedHook =
-+    base::RepeatingCallback<void(Profile*, bool site_data, bool cache, base::Time since)>;
++    base::RepeatingCallback<base::OnceClosure(Profile*, bool site_data, bool cache, base::Time since)>;
 +inline BrowsingDataClearedHook& GetBrowsingDataClearedHook() {
 +  static base::NoDestructor<BrowsingDataClearedHook> hook;
 +  return *hook;
 +}
++// The profile's list of those the app hasn't been told about yet, in case it quits before Chromium is done.
++inline constexpr char kBrowsingDataClearedPref[] = "arcmod.browsing_data_cleared";
 +
 +// DevTools frontends shown by Arc's app instead of a Chrome window. Called by
 +// DevToolsWindow::Show. When it returns true, Chrome runs the toggle action and
@@ -391,7 +393,7 @@ index f0c512664f..87afc34856 100644
  }
  
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 1289aceab0..1e70eb9182 100644
+index 1289aceab0..865b848442 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,8 @@
@@ -411,7 +413,16 @@ index 1289aceab0..1e70eb9182 100644
  #include "content/public/common/buildflags.h"
  #include "content/public/common/child_process_id.h"
  #include "content/public/common/content_descriptors.h"
-@@ -3108,6 +3111,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+@@ -1750,6 +1753,8 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
+ 
+   registry->RegisterIntegerPref(prefs::kCpuPerformanceTierOverride,
+                                 prefs::kCpuPerformanceTierOverrideNone);
++  // ArcMod: deleted browsing data that the app hasn't been told about.
++  registry->RegisterListPref(arcmod::kBrowsingDataClearedPref);
+ }
+ 
+ // static
+@@ -3108,6 +3113,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
  void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
      base::CommandLine* command_line,
      int child_process_id) {
@@ -426,7 +437,7 @@ index 1289aceab0..1e70eb9182 100644
    crash_keys::AppendStringAnnotationsCommandLineSwitch(command_line);
  #if BUILDFLAG(IS_MAC)
    std::unique_ptr<metrics::ClientInfo> client_info =
-@@ -5811,6 +5822,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5811,6 +5824,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -437,7 +448,7 @@ index 1289aceab0..1e70eb9182 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7634,6 +7649,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7634,6 +7651,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
      mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
    CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
  
@@ -449,7 +460,7 @@ index 1289aceab0..1e70eb9182 100644
    // Direct launch schemes (google-chrome:, chromium:) are not supported on
    // Android.
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
-@@ -7739,6 +7759,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7739,6 +7761,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {

@@ -3,13 +3,27 @@
 #include "arc/browser/ui_notifications.h"
 
 #import "arc/api/arc_internal.h"
+
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "base/apple/foundation_util.h"
 #include "base/functional/bind.h"
+#include "base/json/values_util.h"
+#include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/uuid.h"
+#include "base/values.h"
 #include "net/base/auth.h"
 #include "chrome/browser/notifications/notification_platform_bridge.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 
@@ -42,26 +56,86 @@ bool PageHasKeyboard(content::WebContents* contents) {
   return view && [focused isKindOfClass:[NSView class]] && [static_cast<NSView*>(focused) isDescendantOf:view];
 }
 
+// Tells records of this launch from those an earlier one left behind.
+const std::string& ThisLaunch() {
+  static const base::NoDestructor<std::string> launch(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  return *launch;
+}
+
 // ArcMod's app side (mods/local/SafariStreaming.m) keeps the sign-ins of some sites in Safari's engine, one store for
 // each profile, and clears the same there. "profile" is the name of the profile's folder.
-void BrowsingDataCleared(Profile* profile, bool site_data, bool cache, base::Time since) {
-  [NSNotificationCenter.defaultCenter
-      postNotificationName:@"ArcModBrowsingDataCleared"
-                    object:nil
-                  userInfo:@{
-                    @"profile" : base::apple::FilePathToNSString(profile->GetBaseName()),
-                    @"siteData" : @(site_data),
-                    @"cache" : @(cache),
-                    @"since" : since.is_null() ? NSDate.distantPast : since.ToNSDate(),
-                  }];
+void BrowsingDataCleared(base::WeakPtr<Profile> profile, base::DictValue record) {
+  if (!profile) {
+    return;
+  }
+  if (const std::optional<base::Time> since = base::ValueToTime(record.Find("since"))) {
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:@"ArcModBrowsingDataCleared"
+                      object:nil
+                    userInfo:@{
+                      @"profile" : base::apple::FilePathToNSString(profile->GetBaseName()),
+                      @"siteData" : @(record.FindBool("site_data").value_or(false)),
+                      @"cache" : @(record.FindBool("cache").value_or(false)),
+                      @"since" : since->is_null() ? NSDate.distantPast : since->ToNSDate(),
+                    }];
+  }
+  if (!profile) {
+    return;
+  }
+  {
+    ScopedListPrefUpdate records(profile->GetPrefs(), arcmod::kBrowsingDataClearedPref);
+    records->EraseValue(base::Value(std::move(record)));
+  }
+  profile->GetPrefs()->CommitPendingWrite();
+}
+
+base::OnceClosure BrowsingDataWillBeCleared(Profile* profile, bool site_data, bool cache, base::Time since) {
+  base::DictValue record;
+  record.Set("launch", ThisLaunch());
+  record.Set("site_data", site_data);
+  record.Set("cache", cache);
+  record.Set("since", base::TimeToValue(since));
+  {
+    ScopedListPrefUpdate records(profile->GetPrefs(), arcmod::kBrowsingDataClearedPref);
+    records->Append(record.Clone());
+  }
+  profile->GetPrefs()->CommitPendingWrite();
+  return base::BindOnce(&BrowsingDataCleared, profile->GetWeakPtr(), std::move(record));
+}
+
+void TellOfUnfinishedClearing(base::WeakPtr<Profile> profile) {
+  if (!profile) {
+    return;
+  }
+  std::vector<base::DictValue> left;
+  for (const base::Value& value : profile->GetPrefs()->GetList(arcmod::kBrowsingDataClearedPref)) {
+    const base::DictValue* record = value.GetIfDict();
+    const std::string* launch = record ? record->FindString("launch") : nullptr;
+    if (launch && *launch != ThisLaunch()) {
+      left.push_back(record->Clone());
+    }
+  }
+  for (base::DictValue& record : left) {
+    BrowsingDataCleared(profile, std::move(record));
+  }
 }
 
 }  // namespace
 
+namespace arc {
+void TellOfUnfinishedClearingSoon(Profile* profile) {
+  if (base::SequencedTaskRunner::HasCurrentDefault() &&
+      !profile->GetPrefs()->GetList(arcmod::kBrowsingDataClearedPref).empty()) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&TellOfUnfinishedClearing, profile->GetWeakPtr()));
+  }
+}
+}  // namespace arc
+
 __attribute__((constructor)) static void InstallArcHostUIHooks() {
   arcmod::GetActivateContentsHook() = base::BindRepeating(&ActivateContents);
   arcmod::GetPageHasKeyboardHook() = base::BindRepeating(&PageHasKeyboard);
-  arcmod::GetBrowsingDataClearedHook() = base::BindRepeating(&BrowsingDataCleared);
+  arcmod::GetBrowsingDataClearedHook() = base::BindRepeating(&BrowsingDataWillBeCleared);
   arcmod::GetJavaScriptDialogManagerHook() = base::BindRepeating(&arc::GetJavaScriptDialogManager);
   arcmod::GetContextMenuHook() = base::BindRepeating(&arc::ShowContextMenu);
   arcmod::GetPermissionPromptHook() = base::BindRepeating(

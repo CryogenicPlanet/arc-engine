@@ -163,6 +163,8 @@ struct CopyPlace {
   base::WeakPtr<content::WebContents> opener;
 };
 void InstallExtensionProfileInitializationHook();
+// Tells the app about browsing data that was deleted just before it quit last time. Does nothing if there is none.
+void TellOfUnfinishedClearingSoon(Profile* profile);
 // Whether a browser is closing: it's gone, closes its pages, or asks them whether it may close. Asking can take a while,
 // and can still be cancelled.
 bool IsClosing(BrowserWindowInterface* browser);

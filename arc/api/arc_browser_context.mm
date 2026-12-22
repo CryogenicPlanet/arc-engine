@@ -399,6 +399,7 @@ ArcBrowserContext* ArcContextForProfile(Profile* profile, NSUInteger type) {
   if (!profile) {
     return nil;
   }
+  arc::TellOfUnfinishedClearingSoon(profile);
   if (type == kBrowserContextTypeIncognito) {
     profile = arc::LiveIncognitoProfile(profile);
   }
