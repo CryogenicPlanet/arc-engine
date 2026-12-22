@@ -9,6 +9,7 @@
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+#include "chrome/browser/ui/exclusive_access/pointer_lock_controller.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/render_frame_host.h"
 #include "ui/display/types/display_constants.h"
@@ -79,6 +80,9 @@
                                withDisplayId:(int64_t)displayId
                             requestingOrigin:(NSString*)origin;
 - (void)webContentsDidRequestExitFullscreen:(ArcWebContents*)contents;
+- (void)webContents:(ArcWebContents*)contents
+    didChangePointerLock:(BOOL)locked
+        requestingOrigin:(NSString*)origin;
 @end
 @protocol ArcBrowserFullscreenDelegate <NSObject>
 - (void)browser:(ArcBrowser*)browser didChangeFullscreenState:(BOOL)fullscreen initiatedBy:(int64_t)initiator;
@@ -838,7 +842,36 @@ void ArcBrowserWindow::OnWindowFullscreenChanged() {
 }
 void ArcBrowserWindow::UpdateExclusiveAccessBubble(
     const ExclusiveAccessBubbleParams& params,
-    ExclusiveAccessBubbleHideCallback first_hide_callback) {}
+    ExclusiveAccessBubbleHideCallback first_hide_callback) {
+  SyncPointerLock();
+}
+void ArcBrowserWindow::SyncPointerLock() {
+  auto* manager = browser_ ? ExclusiveAccessManager::From(browser_.get()) : nullptr;
+  PointerLockController* controller = manager ? manager->pointer_lock_controller() : nullptr;
+  content::WebContents* now = controller && controller->IsPointerLocked() ? controller->exclusive_access_tab() : nullptr;
+  content::WebContents* before = pointer_lock_page_.get();
+  if (now == before) {
+    return;
+  }
+  auto weak_self = weak_factory_.GetWeakPtr();
+  auto tell = [](content::WebContents* page, bool locked) {
+    ArcWebContents* owner = [ArcWebContents wrapperForWebContents:page];
+    id<ArcPageFullscreenUI> ui = [owner respondsToSelector:@selector(uiDelegate)] ? [owner uiDelegate] : nil;
+    if ([ui respondsToSelector:@selector(webContents:didChangePointerLock:requestingOrigin:)]) {
+      const url::Origin origin = page->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+      [ui webContents:owner
+          didChangePointerLock:locked
+              requestingOrigin:base::SysUTF8ToNSString(origin.Serialize())];
+    }
+  };
+  pointer_lock_page_ = now ? now->GetWeakPtr() : nullptr;
+  if (before) {
+    tell(before, false);
+  }
+  if (now && weak_self && pointer_lock_page_.get() == now) {
+    tell(now, true);
+  }
+}
 bool ArcBrowserWindow::IsExclusiveAccessBubbleDisplayed() const { return false; }
 void ArcBrowserWindow::OnExclusiveAccessUserInput() {}
 content::WebContents* ArcBrowserWindow::GetWebContentsForExclusiveAccess() {

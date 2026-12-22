@@ -325,6 +325,10 @@ class ArcBrowserWindow : public BrowserWindow,
   // The window change in progress was started by a page, which may have left full screen since.
   bool page_started_transition_ = false;
   int fullscreen_attempt_ = 0;
+  // Tells the app when a page hides the pointer or gives it back. Arc then shows how to get it back.
+  void SyncPointerLock();
+  // The page the app was told has the pointer.
+  base::WeakPtr<content::WebContents> pointer_lock_page_;
   base::WeakPtrFactory<ArcBrowserWindow> weak_factory_{this};
 };
 
