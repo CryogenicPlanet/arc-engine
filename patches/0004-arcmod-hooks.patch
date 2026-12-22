@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..49e42684f5
+index 0000000000..232fc141cf
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,383 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -298,6 +298,15 @@ index 0000000000..49e42684f5
 +  return *hook;
 +}
 +
++// A DevTools frontend starts or stops picking an element or a screenshot area in the page: |command| is its
++// Overlay.setInspectMode protocol message, on its way to the page.
++using DevToolsInspectModeHook =
++    base::RepeatingCallback<void(content::WebContents* frontend, const std::string& command)>;
++inline DevToolsInspectModeHook& GetDevToolsInspectModeHook() {
++  static base::NoDestructor<DevToolsInspectModeHook> hook;
++  return *hook;
++}
++
 +// Permission prompts shown by Arc's app (same shape as
 +// permissions::PermissionPrompt::Factory). nullptr: Chrome's prompt.
 +using PermissionPromptHook = base::RepeatingCallback<
@@ -485,6 +494,33 @@ index 1289aceab0..865b848442 100644
 +    }
 +  }
    return CreateVideoOverlayWindow(controller);
+ }
+ 
+diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
+index eac49f0f41..b871d663ce 100644
+--- a/chrome/browser/devtools/devtools_ui_bindings.cc
++++ b/chrome/browser/devtools/devtools_ui_bindings.cc
+@@ -39,6 +39,7 @@
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/about_flags.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/devtools/aida_service_handler.h"
+ #include "chrome/browser/devtools/devtools_file_watcher.h"
+@@ -2415,6 +2416,14 @@ void DevToolsUIBindings::DispatchProtocolMessageFromDevToolsFrontend(
+   if (!agent_host_) {
+     return;
+   }
++  // The frontend writes a command's method right after its id.
++  if (const auto& hook = arcmod::GetDevToolsInspectModeHook();
++      hook &&
++      std::string_view(message).substr(0, 64).contains(
++          "\"Overlay.setInspectMode\"") &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    hook.Run(web_contents_, message);
++  }
+   agent_host_->DispatchProtocolMessage(this, base::as_byte_span(message));
  }
  
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
