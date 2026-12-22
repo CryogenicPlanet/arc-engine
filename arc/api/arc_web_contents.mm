@@ -374,6 +374,11 @@ class ArcContentsObserver : public content::WebContentsObserver,
     if (const auto color = web_contents()->GetThemeColor()) {
       wrapper_.themeColor = [ArcColor colorWithSkColor:*color];
     }
+    // Not from a text field: only the page itself says whether it's a password.
+    if (auto* view = web_contents()->GetRenderWidgetHostView(); view && !web_contents()->IsFocusedElementEditable()) {
+      selected_text_ = view->GetSelectedText();
+      wrapper_.selectedText = selected_text_.empty() ? nil : ArcNSString(selected_text_);
+    }
   }
   void ObserveZoom() {
     auto* controller = web_contents() ? zoom::ZoomController::FromWebContents(web_contents()) : nullptr;
@@ -418,7 +423,10 @@ class ArcContentsObserver : public content::WebContentsObserver,
     ArcWebContents* wrapper = wrapper_;
     const bool committed = handle->HasCommitted();
     const bool in_page = handle->IsSameDocument();
-    if (committed && !in_page) { SetHasBlockedPopups(false); }
+    if (committed && !in_page) {
+      SetHasBlockedPopups(false);
+      SelectText({});
+    }
     // Chrome attaches this helper when the page joins a browser.
     if (auto* popups = blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents());
         popups && !popups_observation_.IsObserving()) {
@@ -576,6 +584,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
       default:
         break;
     }
+    SelectText({});
     PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
       // Arc's crash screen is see-through, and would show the dead page's colour. The next page's first frame sets it.
       owner.rootBackgroundColor = nil;
@@ -624,6 +633,10 @@ class ArcContentsObserver : public content::WebContentsObserver,
       ArcWebContents* owner __attribute__((objc_precise_lifetime)) = weak_owner;
       if (owner) { owner.themeColor = color ? [ArcColor colorWithSkColor:*color] : nil; }
     });
+  }
+  // From any frame of the page, and empty for a password. Copy URL as Quote and Use Selection to Find need it.
+  void OnTextSelectionChanged(content::RenderFrameHost* frame, std::u16string_view text) override {
+    if (frame->IsActive()) { SelectText(text); }
   }
   void OnWebContentsFocused(content::RenderWidgetHost*) override {
     if (!web_contents()) { return; }
@@ -708,6 +721,22 @@ class ArcContentsObserver : public content::WebContentsObserver,
     }
     return state;
   }
+  // Like Arc's engine, tells the app later, and nil when nothing is selected. Dragging changes the selection many times a
+  // second, so what's still on its way takes the newest text along.
+  void SelectText(std::u16string_view text) {
+    if (selected_text_ == text) { return; }
+    selected_text_ = text;
+    if (selection_on_its_way_) { return; }
+    selection_on_its_way_ = true;
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, base::BindOnce(&ArcContentsObserver::SendSelectedText, weak_factory_.GetWeakPtr()));
+  }
+  void SendSelectedText() {
+    selection_on_its_way_ = false;
+    // The app can close the page while it's told, and this observer with it.
+    ArcWebContents* owner __attribute__((objc_precise_lifetime)) = wrapper_;
+    owner.selectedText = selected_text_.empty() ? nil : ArcNSString(selected_text_);
+  }
   // Delivers to the UI delegate that is current when the task runs.
   void PostUI(void (^deliver)(ArcWebContents*, id<CoreContentsDelegate>)) {
     __weak ArcWebContents* weak_owner = wrapper_;
@@ -756,6 +785,9 @@ class ArcContentsObserver : public content::WebContentsObserver,
   base::ScopedObservation<zoom::ZoomController, zoom::ZoomObserver> zoom_observation_{this};
   uint32_t next_navigation_id_ = 0;
   std::shared_ptr<arc::CoreHistoryModel> history_model_;
+  std::u16string selected_text_;
+  bool selection_on_its_way_ = false;
+  base::WeakPtrFactory<ArcContentsObserver> weak_factory_{this};
 };
 
 class ArcContentsData : public content::WebContentsUserData<ArcContentsData> {
