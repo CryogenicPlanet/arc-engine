@@ -22,6 +22,15 @@ rm -rf "$STAGE" "$ZIP" "$ZIP.sha256"
 mkdir -p "$STAGE"
 cp -R "$FRAMEWORK" "$STAGE/ArcCore.framework"
 BINARY="$STAGE/ArcCore.framework/Versions/A/ArcCore"
+# Arc's menu items that act on a page: the selectors its MainMenu.nib sends and Arc's own engine implements on the page's
+# view. A missing one greys out that item on every page.
+METHODS="$(dyld_info -objc "$BINARY")"
+for method in "RenderWidgetHostViewCocoa "{undo,redo,cut,paste,pasteAsPlainText,selectAll}: \
+  "RenderWidgetHostViewCocoa "{uppercaseWord,lowercaseWord,capitalizeWord,startSpeaking,stopSpeaking}: \
+  "RenderWidgetHostViewCocoa "{orderFrontSubstitutionsPanel,toggleAutomatic{Dash,Quote}Substitution,toggleAutomaticTextReplacement}: \
+  "ChromeRenderWidgetHostViewMacDelegate "{checkSpelling,showGuessPanel,toggleContinuousSpellChecking}:; do
+  [[ "$METHODS" == *"-[$method]"* ]] || { echo "Arc's menu needs -[$method] and this engine doesn't have it"; exit 1; }
+done
 before="$(nm -gU -arch arm64 "$BINARY" | awk '{print $3}' | sort | shasum -a 256)"
 strip -x "$BINARY"
 after="$(nm -gU -arch arm64 "$BINARY" | awk '{print $3}' | sort | shasum -a 256)"

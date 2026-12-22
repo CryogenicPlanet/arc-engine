@@ -145,6 +145,32 @@ index e359e9cc62..8e51f5e5c9 100644
    // Set state_ here, so that extensions, etc, do not attempt to add tabs to the
    // browser before it closes.
    if (state_ == State::kIdle) {
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+index 30860e09d2..21af795eb1 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+@@ -2410,7 +2410,8 @@ - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+       action == @selector(cut:) || action == @selector(copy:) ||
+       action == @selector(centerSelectionInVisibleArea:) ||
+       action == @selector(copyToFindPboard:) || action == @selector(paste:) ||
+-      action == @selector(pasteAndMatchStyle:)) {
++      action == @selector(pasteAndMatchStyle:) ||
++      action == @selector(pasteAsPlainText:)) {
+     return isForMainFrame;
+   }
+ 
+@@ -3074,6 +3075,11 @@ - (void)pasteAndMatchStyle:(id)sender {
+   _host->PasteAndMatchStyle();
+ }
+ 
++// ArcMod: what Arc's Edit > Paste and Match Style sends.
++- (void)pasteAsPlainText:(id)sender {
++  [self pasteAndMatchStyle:sender];
++}
++
+ - (void)selectAll:(id)sender {
+   // editCommandHelper_ adds implementations for most NSResponder methods
+   // dynamically. But the renderer side only sends selection results back to
 diff --git a/content/browser/renderer_host/browser_compositor_view_mac.mm b/content/browser/renderer_host/browser_compositor_view_mac.mm
 index 4ab8a9cf16..8df4b4f10e 100644
 --- a/content/browser/renderer_host/browser_compositor_view_mac.mm
@@ -371,6 +397,18 @@ index 031d41c19c..83168cd763 100644
  }
  
  ui::FilteredGestureProvider*
+diff --git a/content/browser/renderer_host/unbounded_surface_window_mac.mm b/content/browser/renderer_host/unbounded_surface_window_mac.mm
+index a1609c58e0..4694815046 100644
+--- a/content/browser/renderer_host/unbounded_surface_window_mac.mm
++++ b/content/browser/renderer_host/unbounded_surface_window_mac.mm
+@@ -309,6 +309,7 @@ bool IsEditingAction(SEL action) {
+   return action == @selector(copy:) || action == @selector(cut:) ||
+          action == @selector(paste:) ||
+          action == @selector(pasteAndMatchStyle:) ||
++         action == @selector(pasteAsPlainText:) ||
+          action == @selector(selectAll:) || action == @selector(undo:) ||
+          action == @selector(redo:) || action == @selector(delete:);
+ }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
 index cc09f29d95..d45115026c 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
