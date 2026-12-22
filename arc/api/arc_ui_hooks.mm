@@ -138,6 +138,8 @@ __attribute__((constructor)) static void InstallArcHostUIHooks() {
   arcmod::GetBrowsingDataClearedHook() = base::BindRepeating(&BrowsingDataWillBeCleared);
   arcmod::GetJavaScriptDialogManagerHook() = base::BindRepeating(&arc::GetJavaScriptDialogManager);
   arcmod::GetContextMenuHook() = base::BindRepeating(&arc::ShowContextMenu);
+  arcmod::GetCanSwipeOutOfPageHook() = base::BindRepeating(&arc::CanSwipeOutOfPage);
+  arcmod::GetSwipeOutOfPageHook() = base::BindRepeating(&arc::SwipeOutOfPage);
   arcmod::GetPermissionPromptHook() = base::BindRepeating(
       [](content::WebContents* contents, void* delegate) {
         return arc::CreatePermissionPrompt(contents,

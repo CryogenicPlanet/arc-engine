@@ -291,6 +291,9 @@ struct CoreSecuritySnapshot {
 - (void)webContents:(ArcWebContents*)contents didChangeAudibleState:(BOOL)audible;
 - (void)webContents:(ArcWebContents*)contents didChangeMuteState:(BOOL)muted;
 - (void)webContents:(ArcWebContents*)contents hasBlockedPopupWindowsChanged:(BOOL)blocked;
+// 0 is back, 1 is forward.
+- (BOOL)webContents:(ArcWebContents*)contents canExternallyNavigate:(NSUInteger)direction;
+- (void)webContents:(ArcWebContents*)contents willExternallyNavigate:(NSUInteger)direction;
 @end
 
 // The stored bridge survives nil unregister. Every nonnil delegate assignment
@@ -820,7 +823,36 @@ uint64_t NextDiagnosticID() {
   static constinit uint64_t next = 0;
   return ++next;
 }
+// The page's wrapper, if it has one: a native event never creates it.
+ArcWebContents* ExistingWrapper(content::WebContents* contents) {
+  auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;
+  return data ? (data->wrapper ?: data->weak_wrapper) : nil;
+}
 }  // namespace
+
+namespace arc {
+// Asked while the fingers move, so the answer can't wait for a task. Arc says yes for back in a tab opened from another.
+bool CanSwipeOutOfPage(content::WebContents* contents, bool forward) {
+  ArcWebContents* owner __attribute__((objc_precise_lifetime)) = ExistingWrapper(contents);
+  id<CoreContentsDelegate> delegate = [owner uiDelegate];
+  return [delegate respondsToSelector:@selector(webContents:canExternallyNavigate:)] &&
+      [delegate webContents:owner canExternallyNavigate:forward ? 1 : 0];
+}
+
+// Arc closes the tab here, which must not happen inside the swipe's own event.
+void SwipeOutOfPage(content::WebContents* contents, bool forward) {
+  __weak ArcWebContents* weak_owner = ExistingWrapper(contents);
+  __weak CoreUIDelegateBridge* weak_bridge = [weak_owner coreUIDelegateBridge];
+  PostCoreUI(^{
+    ArcWebContents* owner __attribute__((objc_precise_lifetime)) = weak_owner;
+    CoreUIDelegateBridge* bridge __attribute__((objc_precise_lifetime)) = weak_bridge;
+    id<CoreContentsDelegate> delegate = bridge.delegate;
+    if (owner && [delegate respondsToSelector:@selector(webContents:willExternallyNavigate:)]) {
+      [delegate webContents:owner willExternallyNavigate:forward ? 1 : 0];
+    }
+  });
+}
+}  // namespace arc
 
 @implementation WebContentsHostView {
   __weak ArcWebContents* _hostedPage;

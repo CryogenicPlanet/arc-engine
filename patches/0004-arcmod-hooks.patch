@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..bd9d4ab480
+index 0000000000..49e42684f5
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,374 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -257,6 +257,20 @@ index 0000000000..bd9d4ab480
 +using PageHasKeyboardHook = base::RepeatingCallback<bool(content::WebContents*)>;
 +inline PageHasKeyboardHook& GetPageHasKeyboardHook() {
 +  static base::NoDestructor<PageHasKeyboardHook> hook;
++  return *hook;
++}
++
++// A swipe back or forward in a page with no history that way. The app may have somewhere else to go: a tab opened from
++// another one returns to it. "Can" is asked while the fingers move and decides whether the arrow shows; the other runs
++// when the swipe was finished, not when it was cancelled.
++using CanSwipeOutOfPageHook = base::RepeatingCallback<bool(content::WebContents*, bool forward)>;
++inline CanSwipeOutOfPageHook& GetCanSwipeOutOfPageHook() {
++  static base::NoDestructor<CanSwipeOutOfPageHook> hook;
++  return *hook;
++}
++using SwipeOutOfPageHook = base::RepeatingCallback<void(content::WebContents*, bool forward)>;
++inline SwipeOutOfPageHook& GetSwipeOutOfPageHook() {
++  static base::NoDestructor<SwipeOutOfPageHook> hook;
 +  return *hook;
 +}
 +
@@ -944,6 +958,62 @@ index fee3e45e9e..2d2d1e4b96 100644
    return CreatePermissionPrompt(web_contents, delegate);
  }
  
+diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+index efab23b347..df9885cb3a 100644
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+@@ -6,8 +6,10 @@
+ 
+ #include <cmath>
+ 
++#include "base/command_line.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "chrome/browser/actor/ui/actor_overlay_ui.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/glic/host/guest_util.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -178,11 +180,17 @@ - (BOOL)canNavigateInDirection:(history_swiper::NavigationDirection)direction
+     return NO;
+   }
+ 
+-  if (direction == history_swiper::kForwards) {
+-    return chrome::CanGoForward(webContents);
+-  } else {
+-    return chrome::CanGoBack(webContents);
++  const bool forward = direction == history_swiper::kForwards;
++  if (forward ? chrome::CanGoForward(webContents)
++              : chrome::CanGoBack(webContents)) {
++    return YES;
+   }
++  if (const auto& hook = arcmod::GetCanSwipeOutOfPageHook();
++      hook && base::CommandLine::ForCurrentProcess()->HasSwitch(
++                  "arcmod-host-app")) {
++    return hook.Run(webContents, forward);
++  }
++  return NO;
+ }
+ 
+ - (void)navigateInDirection:(history_swiper::NavigationDirection)direction
+@@ -192,7 +200,17 @@ - (void)navigateInDirection:(history_swiper::NavigationDirection)direction
+     return;
+   }
+ 
+-  if (direction == history_swiper::kForwards) {
++  const bool forward = direction == history_swiper::kForwards;
++  if (const auto& hook = arcmod::GetSwipeOutOfPageHook();
++      hook &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      !(forward ? chrome::CanGoForward(webContents)
++                : chrome::CanGoBack(webContents))) {
++    hook.Run(webContents, forward);
++    return;
++  }
++
++  if (forward) {
+     chrome::GoForward(webContents);
+   } else {
+     chrome::GoBack(webContents);
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
 index 9afc7ce950..3d8fe2eaae 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc

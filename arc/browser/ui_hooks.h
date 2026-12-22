@@ -28,6 +28,9 @@ bool HideHungRendererDialog(content::WebContents* contents, content::RenderWidge
 content::JavaScriptDialogManager* GetJavaScriptDialogManager(content::WebContents* contents);
 bool ShowContextMenu(content::WebContents* contents, ui::MenuModel* model,
                      const content::ContextMenuParams& params);
+// A two-finger swipe in a page with no history that way: whether the app has somewhere to go, and then going there.
+bool CanSwipeOutOfPage(content::WebContents* contents, bool forward);
+void SwipeOutOfPage(content::WebContents* contents, bool forward);
 std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
     content::WebContents* contents, permissions::PermissionPrompt::Delegate* delegate);
 std::unique_ptr<LoginHandler> CreateLoginHandler(const net::AuthChallengeInfo& info,
