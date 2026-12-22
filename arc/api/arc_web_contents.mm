@@ -1281,6 +1281,11 @@ uint64_t NextDiagnosticID() {
         [ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(_ownedContents->GetBrowserContext())];
     [context closeLater:std::move(_ownedContents)];
   } else if (_contents) {
+    // It closes in the window it's in, and stays there if it refuses. A move that still waits for another window is off.
+    auto* tab = tabs::TabInterface::MaybeGetFromContents(_contents.get());
+    if (ArcBrowser* browser = tab ? [ArcBrowser wrapperForBrowser:tab->GetBrowserWindowInterface()] : nil) {
+      [self setIntendedBrowser:browser];
+    }
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
         [](base::WeakPtr<content::WebContents> contents) {
           // Arc's idle native route is WebContents::Close, including the Mac
