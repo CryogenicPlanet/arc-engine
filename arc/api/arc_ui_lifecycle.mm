@@ -71,7 +71,9 @@ class HostInfoBarBridge : public content::WebContentsObserver,
   // On the next UI turn, when the canonical wrapper has finished registering its identity. Creation runs before the
   // app sets its UI delegate, and setting it calls this again.
   void ShowWaiting() {
-    told_shareable_.reset();
+    if (told_shareable_ != false) {
+      told_shareable_.reset();
+    }
     UpdateShareableSoon();
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
         base::BindOnce(&HostInfoBarBridge::Replay, weak_factory_.GetWeakPtr()));
@@ -172,7 +174,7 @@ class HostInfoBarBridge : public content::WebContentsObserver,
     [delegate webContents:owner onShareThisTabStateChanged:shareable];
   }
   void Reset() {
-    told_shareable_.reset();
+    told_shareable_ = false;
     weak_factory_.InvalidateWeakPtrs();
     observation_.Reset();
     for (auto& [key, entry] : entries_) { entry.live->bar.reset(); }
@@ -180,8 +182,9 @@ class HostInfoBarBridge : public content::WebContentsObserver,
   }
   __weak ArcWebContents* owner_ = nil;
   std::map<uintptr_t, InfoBarEntry> entries_;
-  // What the current UI delegate was told. Empty until its first update, so that a new one also hears a NO.
-  std::optional<bool> told_shareable_;
+  // What the UI delegate was told. As in Arc's engine, a NO only comes after a YES. Empty when the delegate was set again
+  // after a YES, so that it also hears a NO.
+  std::optional<bool> told_shareable_ = false;
   base::ScopedObservation<infobars::InfoBarManager, infobars::InfoBarManager::Observer> observation_{this};
   base::WeakPtrFactory<HostInfoBarBridge> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();
