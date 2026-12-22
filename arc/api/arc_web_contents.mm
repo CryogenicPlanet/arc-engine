@@ -799,13 +799,19 @@ class ArcContentsObserver : public content::WebContentsObserver,
     if (view && !keys_observation_.IsObservingSource(view->GetWidget())) { keys_observation_.AddObservation(view->GetWidget()); }
   }
   // Arc's engine reports every key a page uses, also typed text. The app acts only on Escape and on keys with a modifier,
-  // so what the user types stays here. Option writes characters too, and a password field is left alone.
+  // so what the user types stays here. That includes characters typed with Option, such as @ on a German keyboard: a page
+  // can take text without a text field, for example a terminal. A password field is left alone.
   bool IsShortcut(NSEvent* key) {
     if (wrapper_.passwordTextFieldActive) { return false; }
     if (key.keyCode == kVK_Escape || (key.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) {
       return true;
     }
-    return (key.modifierFlags & NSEventModifierFlagOption) && !web_contents()->IsFocusedElementEditable();
+    if (!(key.modifierFlags & NSEventModifierFlagOption) || web_contents()->IsFocusedElementEditable()) { return false; }
+    // Only presses of keys have characters: asking the press of Option itself for them throws. A dead key has none yet.
+    NSString* typed = key.type == NSEventTypeKeyDown || key.type == NSEventTypeKeyUp ? key.characters : nil;
+    if (typed.length == 0) { return false; }
+    const unichar first = [typed characterAtIndex:0];
+    return first < ' ' || first == NSDeleteCharacter || (first >= NSUpArrowFunctionKey && first <= NSModeSwitchFunctionKey);
   }
   static void ActivateTab(base::WeakPtr<content::WebContents> contents) {
     auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents.get()) : nullptr;
