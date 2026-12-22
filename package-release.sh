@@ -29,11 +29,15 @@ after="$(nm -gU -arch arm64 "$BINARY" | awk '{print $3}' | sort | shasum -a 256)
 cp "$SRC/LICENSE" "$STAGE/LICENSE.chromium"
 [ "$(wc -c < "$CREDITS")" -gt 100000 ] || { echo "$CREDITS is too small to be Chromium's credits"; exit 1; }
 cp "$CREDITS" "$STAGE/CREDITS.html"
+# Code from other projects in this repository. Inside the framework too, so that apps built with it carry the notices.
+cp "$E/THIRD_PARTY_NOTICES.md" "$STAGE/THIRD_PARTY_NOTICES.md"
+cp "$E/THIRD_PARTY_NOTICES.md" "$STAGE/ArcCore.framework/Versions/A/Resources/THIRD_PARTY_NOTICES.md"
 cat > "$STAGE/README.txt" <<EOF
 Arc Engine $TAG: Arc's ArcCore.framework rebuilt from Chromium $CHROMIUM (arm64).
 Source: https://github.com/CryogenicPlanet/arc-engine/tree/$TAG (commit $(git -C "$E" rev-parse HEAD))
 Use it with ArcMod: bun tools/build-mod.ts --engine release
-Chromium's license is in LICENSE.chromium and third-party notices are in CREDITS.html.
+Chromium's license is in LICENSE.chromium, its third-party notices are in CREDITS.html, and Arc Engine's own are in
+THIRD_PARTY_NOTICES.md.
 EOF
 (cd "$STAGE" && ditto -c -k --sequesterRsrc . "$ZIP")
 (cd "$E/dist" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
