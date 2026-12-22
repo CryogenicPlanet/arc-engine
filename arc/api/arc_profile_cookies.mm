@@ -80,6 +80,7 @@ ARC_EXPORT @interface ArcCookie : NSObject
   double _expirationDate;
   int32_t _sameSite;
   BOOL _partitioned;
+  double _creationDate;
 }
 - (instancetype)init {
   if ((self = [super init])) {
@@ -102,6 +103,7 @@ ARC_EXPORT @interface ArcCookie : NSObject
     _expirationDate = cookie.ExpiryDate().InSecondsFSinceUnixEpoch();
     _sameSite = static_cast<int32_t>(ArcSameSite(cookie.SameSite()));
     _partitioned = cookie.IsPartitioned();
+    _creationDate = cookie.CreationDate().InSecondsFSinceUnixEpoch();
   }
   return self;
 }
@@ -126,6 +128,8 @@ ARC_EXPORT @interface ArcCookie : NSObject
 - (NSInteger)sameSite { return _sameSite; }
 // ArcMod's own addition: the cookie belongs to an embed on another site.
 - (BOOL)arcmodPartitioned { return _partitioned; }
+// ArcMod's own addition: seconds since 1970, or 0 for a cookie the app made, which has none yet.
+- (double)arcmodCreationDate { return _creationDate; }
 - (void)setSameSite:(NSInteger)value { _sameSite = static_cast<int32_t>(value); }
 - (std::unique_ptr<net::CanonicalCookie>)canonicalCookieForURL:(const GURL&)url {
   // Arc's original write path uses the domain string and expiration value.
