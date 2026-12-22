@@ -553,7 +553,7 @@ class SessionsLoadObserver : public sessions::TabRestoreServiceObserver {
 }
 - (const sessions::SerializedNavigationEntry*)chromeNavigation { return _navigation.get(); }
 - (NSURL*)faviconURL { return _navigation ? ArcNSURL(_navigation->favicon_url()) : nil; }
-- (NSURL*)virtualURL { return _navigation ? ArcNSURL(_navigation->virtual_url()) : nil; }
+- (NSURL*)virtualURL { return _navigation ? ArcPageNSURL(_navigation->virtual_url()) : nil; }
 - (NSURL*)originalRequestURL { return _navigation ? ArcNSURL(_navigation->original_request_url()) : nil; }
 - (NSURL*)referrerURL { return _navigation ? ArcNSURL(_navigation->referrer_url()) : nil; }
 - (NSString*)title { return _navigation ? ArcNSString(_navigation->title()) : @""; }

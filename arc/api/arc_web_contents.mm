@@ -684,7 +684,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
     if (flags & content::INVALIDATE_TYPE_URL) {
       auto* committed = native->GetController().GetLastCommittedEntry();
       const GURL& url = committed ? committed->GetVirtualURL() : native->GetVisibleURL();
-      state.url = ArcNSURL(url.is_empty() ? native->GetVisibleURL() : url);
+      state.url = ArcPageNSURL(url.is_empty() ? native->GetVisibleURL() : url);
       // Native 4385614 captures the old signed32 value and advances immediately,
       // even if its queued delivery is subsequently canceled by wrapper death.
       state.identifier = std::bit_cast<int32_t>(next_navigation_id_++);
@@ -1034,7 +1034,7 @@ uint64_t NextDiagnosticID() {
     _diagnosticId = @(NextDiagnosticID());
     _services = [NSMutableDictionary dictionary];
     self.title = native->GetTitle().empty() ? nil : ArcNSString(native->GetTitle());
-    self.url = ArcNSURL(native->GetVisibleURL());
+    self.url = ArcPageNSURL(native->GetVisibleURL());
     self.selectedText = nil;
     self.isLoading = native->ShouldShowLoadingUI();
     self.loadProgress = 0;

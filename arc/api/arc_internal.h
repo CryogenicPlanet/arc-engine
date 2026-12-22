@@ -13,6 +13,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/time/time.h"
+#include "content/public/common/arc_host_scheme.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "url/gurl.h"
 
@@ -41,11 +42,19 @@ inline std::u16string ArcUTF16(NSString* s) {
 inline NSURL* ArcNSURL(const GURL& url) {
   return url.is_valid() ? [NSURL URLWithString:ArcNSString(url.spec())] : nil;
 }
+// A page's address as the app shows it: arc://settings for chrome://settings. Arc's engine does this to the
+// URL of a page's web contents (0x44972d0). The engine itself only ever holds chrome:.
+inline NSURL* ArcPageNSURL(const GURL& url) {
+  return url.SchemeIs(content::kChromeUIScheme)
+      ? ArcNSURL(GURL("arc" + url.spec().substr(url.scheme().size()))) : ArcNSURL(url);
+}
+// The app's URLs, with arc: turned back into chrome:. It passes a page's own address back for its favicon,
+// permissions, cookies and as a link's initiator, and opens built-in pages by arc: itself.
 inline GURL ArcGURL(id url) {
   if ([url isKindOfClass:[NSURL class]]) {
-    return GURL(ArcUTF8([url absoluteString]));
+    return content::ArcHostURLToChromeURL(GURL(ArcUTF8([url absoluteString])));
   }
-  return [url isKindOfClass:[NSString class]] ? GURL(ArcUTF8(url)) : GURL();
+  return [url isKindOfClass:[NSString class]] ? content::ArcHostURLToChromeURL(GURL(ArcUTF8(url))) : GURL();
 }
 inline NSDate* ArcNSDate(base::Time t) {
   return t.is_null() ? nil : [NSDate dateWithTimeIntervalSince1970:t.InSecondsFSinceUnixEpoch()];
