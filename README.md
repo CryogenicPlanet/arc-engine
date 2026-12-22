@@ -27,8 +27,8 @@ This repo doesn't contain Chromium. It holds what we add to it:
   being hosted by Arc's app, and hooks for Arc's UI. Behavior changes only apply when Arc's app
   starts the engine. `patches/MANIFEST` lists the patch that owns each changed file.
 
-`sync-chromium.sh` checks out an unmodified Chromium (currently 159.0.8154.59, the stable
-release), applies the patches and links `arc/` in.
+`sync-chromium.sh` checks out an unmodified Chromium (currently 159.0.8154.113, the stable
+release; ArcMod's release build refuses an older one, and a daily GitHub Action opens an issue when Google ships a newer one), applies the patches and links `arc/` in.
 
 ## Build it
 

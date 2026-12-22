@@ -1,0 +1,43 @@
+# Arc Engine must be on Google's latest stable Chromium for Mac. Once a day, compare sync-chromium.sh's version with
+# chromiumdash and open an issue when Google has shipped a newer one (a new milestone counts from its stable date).
+name: Chromium watch
+on:
+  schedule:
+    - cron: "17 14 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare with Google's stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ours="$(sed -n 's/^VER="${1:-\(.*\)}"$/\1/p' sync-chromium.sh)"
+          latest="$(python3 - <<'PY'
+          import json, urllib.request, datetime
+          dash = "https://chromiumdash.appspot.com"
+          get = lambda path: json.load(urllib.request.urlopen(dash + path, timeout=30))
+          releases = get("/fetch_releases?channel=Stable&platform=Mac&num=30")
+          now = datetime.datetime.now(datetime.timezone.utc)
+          def released(m):
+              d = get(f"/fetch_milestone_schedule?mstone={m}")["mstones"][0].get("stable_date")
+              return d is not None and datetime.datetime.fromisoformat(d).replace(tzinfo=datetime.timezone.utc) <= now
+          ok = {m for m in {r["milestone"] for r in releases} if released(m)}
+          key = lambda v: tuple(int(p) for p in v.split("."))
+          print(max((r["version"] for r in releases if r["milestone"] in ok), key=key))
+          PY
+          )"
+          echo "ours=$ours latest=$latest"
+          [ -n "$ours" ] && [ -n "$latest" ] || { echo "couldn't read a version"; exit 1; }
+          newest="$(printf '%s\n%s\n' "$ours" "$latest" | sort -V | tail -1)"
+          [ "$newest" = "$ours" ] && { echo "up to date"; exit 0; }
+          title="Update Chromium to $latest"
+          if gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number' | grep -q .; then
+            echo "issue already open"; exit 0
+          fi
+          gh issue create --title "$title" --body "Google's stable Chromium for Mac is $latest; Arc Engine is on $ours. Bump with \`./sync-chromium.sh $latest\` (ENGINE.md §4.4), build, run the live suite and release ArcMod with it."

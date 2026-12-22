@@ -1,7 +1,8 @@
 #!/bin/bash
 # Packages the release engine for a GitHub release: chromium/src/out/Release's ArcCore.framework with local
 # symbols stripped (exports unchanged), plus Chromium's license and third-party credits.
-#   ./package-release.sh v0.1.0   -> dist/ArcCore-<chromium>-arm64.zip and its .sha256
+#   ./package-release.sh v0.2.3@159.0.8154.113   -> dist/ArcCore-<chromium>-arm64.zip and its .sha256
+# The tag is the ArcMod version this engine ships with, @ the Chromium it's built on, so the two never drift.
 # ARC_ENGINE_FRAMEWORK and ARC_ENGINE_CREDITS take them from another build, such as an official one built elsewhere.
 set -euo pipefail
 E="$(cd "$(dirname "$0")" && pwd)"
@@ -10,6 +11,8 @@ SRC="$E/chromium/src"
 FRAMEWORK="${ARC_ENGINE_FRAMEWORK:-$SRC/out/Release/Chromium.app/Contents/Frameworks/ArcCore.framework}"
 CREDITS="${ARC_ENGINE_CREDITS:-$SRC/out/Release/gen/components/resources/about_credits.html}"
 CHROMIUM="$(sed -n 's/^MAJOR=//p;s/^MINOR=//p;s/^BUILD=//p;s/^PATCH=//p' "$SRC/chrome/VERSION" | paste -sd. -)"
+[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+@(.+)$ ]] && [ "${BASH_REMATCH[1]}" = "$CHROMIUM" ] \
+  || { echo "tag $TAG must be v<ArcMod version>@$CHROMIUM"; exit 1; }
 [ -d "$FRAMEWORK" ] || { echo "missing $FRAMEWORK (build out/Release first)"; exit 1; }
 [ -z "$(git -C "$E" status --porcelain --untracked-files=no)" ] || { echo "commit your changes first: the release must match a commit"; exit 1; }
 

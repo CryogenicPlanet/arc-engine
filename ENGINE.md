@@ -175,7 +175,12 @@ builds ArcMod (`--validation`, `--source <abs path>`).
 
 ### 4.4 Chromium version bump
 
-Tested on 156.0.8078.48 → 158.0.8127.89 (2026-11-28) and 158 → 159.0.8154.59 (2026-12-14):
+Tested on 156.0.8078.48 → 158.0.8127.89 (2026-11-28), 158 → 159.0.8154.59 (2026-12-14) and 159.0.8154.59 → .113
+(2026-12-22, all patches applied unchanged). Stay on Google's latest stable for Mac, patch releases included:
+`.github/workflows/chromium-watch.yml` opens an issue when we fall behind. Before the reset in step 1, `git add -N` the
+new files from `patches/MANIFEST`, or `regen-patches.sh` reports them as unassigned. `sync-chromium.sh` rewrites
+`.gclient` with `checkout_pgo_profiles`, which `out/Official` needs.
+
 
 1. Ensure `chromium/src` matches `patches/*.patch` (`arc/tools/locked.sh arc/tools/regen-patches.sh`
    produces no diff), then reset `chromium/src` back to stock `HEAD` and remove the newly-added patch

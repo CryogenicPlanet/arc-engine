@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Checks out Google's Chromium (default 159.0.8154.59) with macOS deps and hooks.
+# Checks out Google's Chromium (default 159.0.8154.113) with macOS deps and hooks.
 set -euo pipefail
 E="$(cd "$(dirname "$0")" && pwd)"
-VER="${1:-159.0.8154.59}"
+VER="${1:-159.0.8154.113}"
 step() { echo "$(date -u +%FT%TZ) $*" | tee -a "$E/STATUS"; }
 [ -d "$E/depot_tools" ] || git clone -q https://chromium.googlesource.com/chromium/tools/depot_tools.git "$E/depot_tools"
 export PATH="$E/depot_tools:$PATH"
@@ -13,7 +13,8 @@ solutions = [{
   "url": "https://chromium.googlesource.com/chromium/src.git",
   "managed": False,
   "custom_deps": {},
-  "custom_vars": {},
+  # The official (release) build is profile-guided and needs Google's PGO profiles.
+  "custom_vars": {"checkout_pgo_profiles": True},
 }]
 GCLIENT
 if [ -d "$E/chromium/src/.git" ]; then

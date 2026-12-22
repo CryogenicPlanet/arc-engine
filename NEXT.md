@@ -51,7 +51,8 @@ This file keeps the plan and technical notes for the open items.
 
 ## Releases
 
-`./package-release.sh <tag>` zips the release build (`out/Release`, local symbols stripped) with
+`./package-release.sh v<ArcMod version>@<Chromium version>` (such as `v0.2.3@159.0.8154.113`; it refuses any other
+form) zips the release build (`out/Release`, local symbols stripped) with
 Chromium's license and credits into `dist/`. Publish it with `gh release create <tag> --prerelease`
 and pin the new tag, URL and SHA-256 in ArcMod's `resources/engine-release.json`.
 
