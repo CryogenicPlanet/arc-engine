@@ -12,6 +12,7 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/tabs/public/tab_interface.h"
@@ -288,8 +289,8 @@ void SetRendererIgnoreDisablePiPAttribute(content::WebContents* contents, bool e
     @"tabIndex" : @(strip ? strip->GetIndexOfWebContents(contents) : TabStripModel::kNoTab),
     @"tabCount" : @(strip ? strip->count() : 0),
     @"active" : @(strip != nullptr && strip->GetActiveWebContents() == contents),
-    @"closing" : @(browser != nullptr && (browser->IsDeleteScheduled() || (strip && strip->closing_all()))),
-    @"windowNumber" : @(contents->GetNativeView().GetNativeNSView().window.windowNumber),
+    @"closing" : @(browser != nullptr && arc::IsClosing(browser)),
+    @"windowNumber" : @(browser ? browser->GetWindow()->GetNativeWindow().GetNativeNSWindow().windowNumber : 0),
   };
 }
 // Differs between two incognito sessions, which can share one ArcBrowserContext.

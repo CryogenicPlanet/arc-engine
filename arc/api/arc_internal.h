@@ -112,8 +112,8 @@ ARC_EXPORT @interface ArcBrowser : NSObject
 - (void)setDelegate:(id)delegate;
 - (void)setWindow:(NSWindow*)window;
 @property(nonatomic, copy) NSString* windowIdentifier;
-// Puts a copy the app made of |page| next to it.
-- (void)takeCopy:(ArcWebContents*)copy ofPage:(ArcWebContents*)page __attribute__((objc_direct));
+// Adds or moves a page to this browser, or keeps it until that's possible.
+- (void)takePage:(ArcWebContents*)page active:(BOOL)active __attribute__((objc_direct));
 // Adds a page later than the app asked for it.
 - (void)takeLatePage:(ArcWebContents*)page __attribute__((objc_direct));
 // The browser of the window that shows a page, or |intended| if there is none.
@@ -152,6 +152,9 @@ struct CopyPlace {
   base::WeakPtr<content::WebContents> opener;
 };
 void InstallExtensionProfileInitializationHook();
+// Whether a browser is closing: it's gone, closes its pages, or asks them whether it may close. Asking can take a while,
+// and can still be cancelled.
+bool IsClosing(BrowserWindowInterface* browser);
 // Makes |browser| answer again for a page in its tab strip, if no browser or another one does. Returns whether it did.
 bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterface* browser);
 // Held while the app itself selects a tab, so that it isn't asked to show the tab it just chose.
@@ -188,6 +191,8 @@ ARC_EXPORT @interface ArcWebContents : NSObject
 - (void)closeIfOwned;
 - (content::WebContents*)webContents;
 - (std::unique_ptr<content::WebContents>)takeOwnedWebContents;
+// The opposite, for a page that waits for another browser.
+- (void)ownWebContents:(std::unique_ptr<content::WebContents>)contents __attribute__((objc_direct));
 - (BOOL)foregroundForInsertion;
 // The browser the app gave this page to last. A page without one (a preview) is the app's own, and stays without.
 - (void)setIntendedBrowser:(ArcBrowser*)browser __attribute__((objc_direct));

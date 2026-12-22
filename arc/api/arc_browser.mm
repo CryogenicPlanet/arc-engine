@@ -144,13 +144,13 @@ void ReleaseMovedPage(content::WebContents* contents);
 - (void)didInsertWebContents:(content::WebContents*)contents active:(BOOL)active
               notifyCreated:(BOOL)notifyCreated __attribute__((objc_direct));
 - (BOOL)isGone __attribute__((objc_direct));
-- (BOOL)isClosing __attribute__((objc_direct));
 - (BOOL)canTake:(ArcWebContents*)page __attribute__((objc_direct));
-- (void)takePage:(ArcWebContents*)contents active:(BOOL)active __attribute__((objc_direct));
 - (void)keepWaiting:(ArcWebContents*)page __attribute__((objc_direct));
 - (void)placeWaitingPages __attribute__((objc_direct));
 - (void)placeWaitingPagesSoon __attribute__((objc_direct));
 - (void)letWaitingPagesGo __attribute__((objc_direct));
+- (void)letMovingPagesLeave __attribute__((objc_direct));
+- (BOOL)hasPageInOtherBrowser __attribute__((objc_direct));
 @end
 @interface ArcWebContents (CoreTabClosing)
 - (void)nativeContentsClosing __attribute__((objc_direct));
@@ -417,6 +417,10 @@ class CoreBrowserCloseState
       RunBatch(std::move(batch), false);
       auto browser = browser_;
       if (!native_closed_ && browser && !browser->IsDeleteScheduled()) {
+        [[ArcBrowser wrapperForBrowser:browser.get()] letMovingPagesLeave];
+      }
+      // Its last page leaving can already have closed it.
+      if (!native_closed_ && browser && !browser->IsDeleteScheduled()) {
         browser->GetWindow()->Close();
       }
       if (!native_closed_ && browser_) {
@@ -464,8 +468,9 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   BOOL _hasDelegateBridge;
   std::unique_ptr<ArcBrowserTabsObserver> _tabsObserver;
   std::shared_ptr<CoreBrowserCloseState> _closeState;
-  // Pages the app gave this browser while it couldn't take them. Weak: the app can still drop one.
-  NSPointerArray* _waitingPages;
+  // Pages the app gave this browser while it couldn't take them. They belong to their wrappers, so nothing else can close
+  // them, and this keeps those as the browser would.
+  NSMutableArray<ArcWebContents*>* _waitingPages;
 }
 @synthesize windowIdentifier = _windowIdentifier;
 
@@ -610,10 +615,6 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   [self takePage:contents active:[contents foregroundForInsertion]];
 }
 - (BOOL)isGone { return !_browser || _browser->IsDeleteScheduled(); }
-// Closing its pages, or asking them whether it may close. That can take a while, and can still be cancelled.
-- (BOOL)isClosing {
-  return _browser->GetTabStripModel()->closing_all() || _browser->capabilities()->IsAttemptingToCloseBrowser();
-}
 // Chromium quits if a page is added or taken away while the tab strip is changing, such as when the app answers a
 // closing page by opening another. A page added while the window closes would be closed with it.
 - (BOOL)canTake:(ArcWebContents*)page {
@@ -622,7 +623,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   content::WebContents* native = [page webContents];
   tabs::TabInterface* tab = native ? tabs::TabInterface::MaybeGetFromContents(native) : nullptr;
   BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
-  return ![self isClosing] && !tabs->IsChanging() && !(source && source->GetTabStripModel()->IsChanging());
+  return !arc::IsClosing(_browser.get()) && !tabs->IsChanging() && !(source && source->GetTabStripModel()->IsChanging());
 }
 // Adds or moves a page to this browser. If that isn't possible now, the page waits, because the app doesn't ask again:
 // a page without a browser stays on screen, but its links, shortcuts and full screen do nothing.
@@ -639,6 +640,12 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   if (Profile::FromBrowserContext(native->GetBrowserContext()) != _browser->GetProfile()) {
     LOG(ERROR) << "Arc: a page was given to a window of another profile; not added";
     [contents returnToBrowserSoon];
+    return;
+  }
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(native);
+  BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (source == _browser.get()) {
+    LOG(ERROR) << "Arc: can't move a page to this browser: it's already there";
     return;
   }
   if (![self canTake:contents]) {
@@ -661,26 +668,28 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     const bool beside = source_index != TabStripModel::kNoTab;
     const gfx::Size size = native->GetSize();
     const base::WeakPtr<content::WebContents> inserted = native->GetWeakPtr();
-    target->InsertWebContentsAt(beside ? source_index + 1 : -1, std::move(created),
-                                ADD_INHERIT_OPENER | (active ? ADD_ACTIVE : 0),
+    target->InsertWebContentsAt(beside ? source_index + 1 : -1, std::move(created), ADD_INHERIT_OPENER,
                                 beside ? target->GetTabGroupForTab(source_index) : std::nullopt);
     if (!inserted) { return; }
     inserted->Resize(gfx::Rect(size));
     // The tab that was active when the app asked, if it waited.
     const int index = target->GetIndexOfWebContents(inserted.get());
+    if (index == TabStripModel::kNoTab) { return; }
     const int opener = copy->opener ? target->GetIndexOfWebContents(copy->opener.get()) : TabStripModel::kNoTab;
-    if (index != TabStripModel::kNoTab && opener != TabStripModel::kNoTab && opener != index) {
+    if (opener != TabStripModel::kNoTab && opener != index) {
       target->SetOpenerOfTabAt(index, target->GetTabAtIndex(opener));
+    }
+    // Not with ADD_ACTIVE, which makes every tab forget its opener.
+    if (active) {
+      const auto selecting = arc::AppSelectsTab();
+      target->ActivateTabAt(index);
     }
     return;
   }
   // A page that is already in a window moves here, still running: Little Arc's "Open in Space", for example.
   // Native 437b014 makes the same checks, appends it, and activates it only in an empty browser.
-  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(native);
-  BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
-  if (!source || source == _browser.get()) {
-    LOG(ERROR) << "Arc: can't move a page to this browser: "
-               << (!source ? "it isn't in a browser" : "it's already there");
+  if (!source) {
+    LOG(ERROR) << "Arc: can't move a page to this browser: it isn't in a browser";
     return;
   }
   TabStripModel* from = source->GetTabStripModel();
@@ -696,17 +705,6 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     target->InsertWebContentsAt(target->count(), std::move(moved), add_types);
   }
 }
-// Arc's engine (recorded 2026-12-22): a copy goes right after its page, in the same browser and tab group. It isn't
-// active, the active tab becomes its opener, it keeps the page's size, and the app isn't told about a new tab: it asked
-// for the copy, and gives it to no browser itself. All of that still holds for a copy that has to wait.
-- (void)takeCopy:(ArcWebContents*)copy ofPage:(ArcWebContents*)page {
-  content::WebContents* source = [page webContents];
-  content::WebContents* active = _browser->GetTabStripModel()->GetActiveWebContents();
-  [copy setIntendedBrowser:self];
-  [copy setCopyPlace:arc::CopyPlace{source->GetWeakPtr(), active ? active->GetWeakPtr() : nullptr}];
-  [copy webContents]->Resize(gfx::Rect(source->GetSize()));
-  [self takePage:copy active:NO];
-}
 // In a new task, because the tab strip can't change while it reports a change.
 - (void)placeWaitingPagesSoon {
   if (!_waitingPages.count) { return; }
@@ -721,7 +719,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     [self letWaitingPagesGo];
     return;
   }
-  NSArray<ArcWebContents*>* pages = _waitingPages.allObjects;
+  NSArray<ArcWebContents*>* pages = _waitingPages;
   _waitingPages = nil;
   for (ArcWebContents* page in pages) {
     // The app may have closed the page since, or given it to another browser.
@@ -733,7 +731,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     }
   }
   // The end of a close is reported, but the end of a change that shows a dialog isn't.
-  if (_waitingPages.count && ![self isGone] && ![self isClosing]) {
+  if (_waitingPages.count && ![self isGone] && (!arc::IsClosing(_browser.get()) || [self hasPageInOtherBrowser])) {
     __weak ArcBrowser* weak_self = self;
     content::GetUIThreadTaskRunner({})->PostDelayedTask(FROM_HERE, base::BindOnce(^{
       ArcBrowser* browser __attribute__((objc_precise_lifetime)) = weak_self;
@@ -741,13 +739,38 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     }), base::Milliseconds(100));
   }
 }
+// A page that waits belongs to its wrapper. Otherwise it would close with the window it comes from, such as Little Arc.
 - (void)keepWaiting:(ArcWebContents*)page {
-  if (!_waitingPages) { _waitingPages = [NSPointerArray weakObjectsPointerArray]; }
-  if (![_waitingPages.allObjects containsObject:page]) { [_waitingPages addPointer:(__bridge void*)page]; }
+  if (!_waitingPages) { _waitingPages = [NSMutableArray array]; }
+  if (![_waitingPages containsObject:page]) { [_waitingPages addObject:page]; }
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents([page webContents]);
+  BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  // If that window's tabs are changing too, -placeWaitingPages comes back here.
+  if (!source || source->GetTabStripModel()->IsChanging()) { return; }
+  const base::AutoReset<bool> placing(&g_app_is_placing_page, true);
+  TabStripModel* from = source->GetTabStripModel();
+  [page ownWebContents:from->DetachWebContentsAtForInsertion(from->GetIndexOfWebContents([page webContents]))];
+}
+- (BOOL)hasPageInOtherBrowser {
+  for (ArcWebContents* page in _waitingPages) {
+    if ([page webContents] && tabs::TabInterface::MaybeGetFromContents([page webContents])) { return YES; }
+  }
+  return NO;
+}
+// This window is about to close, so pages that wait for another one can't stay in it.
+- (void)letMovingPagesLeave {
+  if ([self isGone] || _browser->GetTabStripModel()->IsChanging()) { return; }
+  NSMutableArray<ArcWebContents*>* leaving = [NSMutableArray array];
+  for (tabs::TabInterface* tab : *_browser->GetTabStripModel()) {
+    ArcWebContents* page = [ArcWebContents wrapperForWebContents:tab->GetContents()];
+    ArcBrowser* next = [page intendedBrowser];
+    if (next && next != self && [next->_waitingPages containsObject:page]) { [leaving addObject:page]; }
+  }
+  for (ArcWebContents* page in leaving) { [[page intendedBrowser] keepWaiting:page]; }
 }
 // This window closed after all. A page that is on screen goes to the window that shows it.
 - (void)letWaitingPagesGo {
-  NSArray<ArcWebContents*>* pages = _waitingPages.allObjects;
+  NSArray<ArcWebContents*>* pages = _waitingPages;
   _waitingPages = nil;
   for (ArcWebContents* page in pages) { [page returnToBrowserSoon]; }
 }
@@ -818,6 +841,11 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
 @end
 
 namespace arc {
+bool IsClosing(BrowserWindowInterface* browser) {
+  return browser->IsDeleteScheduled() || browser->GetTabStripModel()->closing_all() ||
+         browser->capabilities()->IsAttemptingToCloseBrowser();
+}
+
 bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterface* browser) {
   auto* expected = BrowserWebContentsDelegate::From(browser);
   content::WebContentsDelegate* current = contents->GetDelegate();

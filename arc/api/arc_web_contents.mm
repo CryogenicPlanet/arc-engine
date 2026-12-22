@@ -932,16 +932,20 @@ uint64_t NextDiagnosticID() {
   std::unique_ptr<content::WebContents> copy = native->Clone();
   AttachStandaloneTabHelpers(copy.get());
   ArcWebContents* wrapper = [ArcWebContents wrapperForWebContents:copy.get()];
-  wrapper->_ownedContents = std::move(copy);
-  ArcContentsData::FromWebContents(wrapper->_ownedContents.get())->wrapper = nil;
-  [[ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(native->GetBrowserContext())]
-      trackOwnedContents:wrapper];
+  [wrapper ownWebContents:std::move(copy)];
+  // Arc's engine (recorded 2026-12-22): a copy goes right after its page, in the same browser and tab group. It isn't
+  // active, the active tab becomes its opener, it keeps the page's size, and the app isn't told about a new tab: it asked
+  // for the copy, and gives it to no browser itself. All of that still holds if the browser, or the page, has to wait.
   auto* tab = tabs::TabInterface::MaybeGetFromContents(native);
-  ArcBrowser* browser = tab ? [ArcBrowser wrapperForBrowser:tab->GetBrowserWindowInterface()] : nil;
-  if (browser) {
-    [browser takeCopy:wrapper ofPage:self];
-  } else if (_belongsInBrowser) {
-    [wrapper setIntendedBrowser:_intendedBrowser];
+  ArcBrowser* browser = tab ? [ArcBrowser wrapperForBrowser:tab->GetBrowserWindowInterface()]
+                            : _belongsInBrowser ? _intendedBrowser : nil;
+  if (browser || (!tab && _belongsInBrowser)) {
+    BrowserWindowInterface* window = [browser browser];
+    content::WebContents* active = window ? window->GetTabStripModel()->GetActiveWebContents() : nullptr;
+    wrapper->_copyPlace = arc::CopyPlace{native->GetWeakPtr(), active ? active->GetWeakPtr() : nullptr};
+    wrapper->_ownedContents->Resize(gfx::Rect(native->GetSize()));
+    [wrapper setIntendedBrowser:browser];
+    [browser takePage:wrapper active:NO];
   }
   return wrapper;
 }
@@ -1071,6 +1075,12 @@ uint64_t NextDiagnosticID() {
     ArcContentsData::FromWebContents(_ownedContents.get())->wrapper = self;
   }
   return std::move(_ownedContents);
+}
+- (void)ownWebContents:(std::unique_ptr<content::WebContents>)contents {
+  _ownedContents = std::move(contents);
+  ArcContentsData::FromWebContents(_ownedContents.get())->wrapper = nil;
+  [[ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(_ownedContents->GetBrowserContext())]
+      trackOwnedContents:self];
 }
 - (void)nativeContentsClosing {
   if (_closing) { return; }
