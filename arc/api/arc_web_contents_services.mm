@@ -14,7 +14,10 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/numerics/safe_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/certificate_viewer.h"
 #include "chrome/browser/media/router/media_router_feature.h"
@@ -32,18 +35,25 @@
 #include "components/translate/core/browser/translate_download_manager.h"
 #include "components/translate/core/browser/translate_manager.h"
 #include "components/translate/core/language_detection/language_detection_util.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/browser_accessibility_state.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/scoped_accessibility_mode.h"
 #include "content/public/browser/ssl_status.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "ui/accessibility/ax_mode.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/image.h"
 
 using FreezingVotePtr = std::unique_ptr<performance_manager::freezing::FreezingVote>;
 
@@ -313,6 +323,33 @@ translate::TranslateManager* TranslateManagerFor(content::WebContents* contents)
     return;
   }
   ScreenshotJob::Start(contents, /*full_page=*/true, completion);
+}
+
+// |region| is in points from the top left of the page's view. As in Arc's engine, the image has one point for each
+// pixel, only a page on screen can be captured, and an empty region means all of it.
+- (void)captureRegion:(CGRect)region completion:(void (^)(NSImage*))completion {
+  if (!completion) {
+    return;
+  }
+  content::WebContents* contents = [self webContents];
+  content::RenderWidgetHostView* view =
+      contents && contents->GetVisibility() == content::Visibility::VISIBLE ? contents->GetRenderWidgetHostView()
+                                                                            : nullptr;
+  if (!view) {
+    completion(nil);
+    return;
+  }
+  const gfx::Rect rect(base::saturated_cast<int>(region.origin.x), base::saturated_cast<int>(region.origin.y),
+                       base::saturated_cast<int>(region.size.width), base::saturated_cast<int>(region.size.height));
+  view->CopyFromSurface(
+      rect, /*output_size=*/gfx::Size(), /*timeout=*/base::TimeDelta(),
+      base::BindPostTask(content::GetUIThreadTaskRunner({}),
+                         base::BindOnce(
+                             [](void (^completion)(NSImage*), const content::CopyFromSurfaceResult& result) {
+                               const bool has_image = result.has_value() && !result->bitmap.drawsNothing();
+                               completion(has_image ? gfx::Image::CreateFrom1xBitmap(result->bitmap).ToNSImage() : nil);
+                             },
+                             completion)));
 }
 
 // MARK: Dialogs
