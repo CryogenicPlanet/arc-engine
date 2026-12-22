@@ -213,6 +213,10 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   // To save memory, Chromium unloads tabs in the background. By default on a Mac it swaps in a new page object, and the
   // app's wrapper is left with a dead one: the tab stays blank and can't reload. This keeps the same object.
   AppendFeatures(args, "enable-features", "WebContentsDiscard");
+  // Free the drawing buffers of WebGL pages in hidden tabs; a tab gets them back when it's shown. Chromium has this but
+  // leaves it off, and Cra turns it on too. Three hidden pages held 240 MB less GPU memory.
+  AppendFeatures(args, "enable-features",
+                 "WebGLDeleteBuffersInBackground,WebGLDiscardBackBuffer,OffscreenCanvasPropagateVisibility");
   // Match Arc's own ArcCore FieldTrialTestingConfig disables (plus unused page-content extraction):
   // stops LiveCaption/SODA component observer churn on launch, Chrome-only UI features (Glic/Lens/
   // ContextualCueing/PageInfo), and background Google service probes that Arc never uses.
