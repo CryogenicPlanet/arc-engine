@@ -1,0 +1,123 @@
+# Copyright 2026 The Compass Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# The WebKit player: encrypted MSE players whose video plays in a hidden
+# WKWebView, shown in the page through a video hole. From Compass, cut down
+# for ArcMod (see arc/third_party/compass/README.md).
+#
+#   :renderer  WebKitMseRelay and WebKitRenderer, in the renderer process
+#              (content/renderer/media/media_factory.cc)
+#   :browser   WebKitPlayerFactory per document, and the players' WKWebViews
+#   //arc/third_party/compass/ui/external_layer
+#              the GPU side: hosting a player's layer
+
+# A component: the feature flag must have one definition in component builds,
+# where the renderer and browser code live in different libraries.
+component("common") {
+  output_name = "compass_webkit_player_common"
+  sources = [
+    "common/webkit_player_features.cc",
+    "common/webkit_player_features.h",
+  ]
+  defines = [ "IS_COMPASS_WEBKIT_PLAYER_COMMON_IMPL" ]
+  deps = [
+    "//base",
+    "//url",
+  ]
+}
+
+# safari_page.js as a string constant (safari_page_js.h).
+action("safari_page_js") {
+  script = "//arc/third_party/compass/build/embed_text.py"
+  inputs = [ "renderer/safari_page.js" ]
+  outputs = [ "$target_gen_dir/renderer/safari_page_js.h" ]
+  args = [
+    "--out",
+    rebase_path(outputs[0], root_build_dir),
+    "--namespace",
+    "compass::webkit::assets",
+    "kSafariPageJs=" + rebase_path(inputs[0], root_build_dir),
+  ]
+}
+
+source_set("renderer") {
+  sources = [
+    "renderer/fairplay_key_system_info.cc",
+    "renderer/fairplay_key_system_info.h",
+    "renderer/safari_page.cc",
+    "renderer/safari_page.h",
+    "renderer/webkit_cdm_factory.cc",
+    "renderer/webkit_cdm_factory.h",
+    "renderer/webkit_mse_relay.cc",
+    "renderer/webkit_mse_relay.h",
+    "renderer/webkit_renderer.cc",
+    "renderer/webkit_renderer.h",
+    "renderer/webkit_renderer_hooks.cc",
+    "renderer/webkit_renderer_hooks.h",
+  ]
+  public_deps = [ "//arc/third_party/compass/media/webkit/public/mojom" ]
+  deps = [
+    ":common",
+    ":safari_page_js",
+    "//base",
+    "//media",
+    "//media/mojo/clients",
+    "//mojo/public/cpp/base",
+    "//mojo/public/cpp/bindings",
+    "//third_party/blink/public:blink",
+    "//ui/gfx/geometry",
+    "//url",
+  ]
+}
+
+# webkit_player.html as a string constant (webkit_player_page_html.h).
+action("player_page") {
+  script = "//arc/third_party/compass/build/embed_text.py"
+  inputs = [ "browser/webkit_player.html" ]
+  outputs = [ "$target_gen_dir/browser/webkit_player_page_html.h" ]
+  args = [
+    "--out",
+    rebase_path(outputs[0], root_build_dir),
+    "--namespace",
+    "compass::webkit",
+    "kPlayerPageHtml=" + rebase_path(inputs[0], root_build_dir),
+  ]
+}
+
+source_set("browser") {
+  sources = [
+    "browser/present_as_user_agent.cc",
+    "browser/present_as_user_agent.h",
+    "browser/webkit_cdm.cc",
+    "browser/webkit_cdm.h",
+    "browser/webkit_player_factory_impl.cc",
+    "browser/webkit_player_factory_impl.h",
+    "browser/webkit_player_impl.cc",
+    "browser/webkit_player_impl.h",
+    "browser/webkit_player_page.h",
+    "browser/webkit_player_page.mm",
+  ]
+  public_deps = [ "//arc/third_party/compass/media/webkit/public/mojom" ]
+  deps = [
+    ":common",
+    ":player_page",
+    "//arc/third_party/compass/ui/external_layer",
+    "//arc/third_party/compass/ui/external_layer/mojom",
+    "//base",
+    "//content/public/browser",
+    "//media",
+    "//media/mojo/mojom",
+    "//mojo/public/cpp/base",
+    "//mojo/public/cpp/bindings",
+    "//third_party/blink/public/common",
+    "//ui/base",
+    "//ui/gfx/geometry",
+    "//url",
+  ]
+  frameworks = [
+    "AppKit.framework",
+    "QuartzCore.framework",
+    "WebKit.framework",
+  ]
+}

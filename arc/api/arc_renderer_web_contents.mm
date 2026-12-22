@@ -8,6 +8,8 @@
 #include "arc/common/ad_block_browser.h"
 #include "arc/common/effects_browser.h"
 #include "arc/common/renderer.mojom.h"
+#include "arc/third_party/compass/media/webkit/common/webkit_player_features.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
@@ -275,6 +277,11 @@ void SetRendererIgnoreDisablePiPAttribute(content::WebContents* contents, bool e
   return contents ? base::SysUTF8ToNSString(contents->GetBrowserContext()->UniqueId()) : nil;
 }
 // As if the page had a link to the address that opens in a new tab, so in the same window and profile.
+// Whether pages at the address play FairPlay in the tab itself, so ArcMod's app doesn't put Safari's engine over them.
++ (BOOL)arcmodPlaysFairPlay:(NSURL*)value {
+  return base::FeatureList::GetInstance() && compass::webkit::IsFairPlayEnabled() &&
+      compass::webkit::IsSafariSite(ArcGURL(value));
+}
 - (void)arcmodOpenInNewTab:(NSURL*)value {
   content::WebContents* contents = [self webContents];
   const GURL url = ArcGURL(value);

@@ -1,0 +1,18 @@
+// Copyright 2026 The Compass Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+module compass.mojom;
+
+import "mojo/public/mojom/base/unguessable_token.mojom";
+import "sandbox/policy/mojom/sandbox.mojom";
+
+// Exposed by the GPU process to the browser: which CoreAnimation context to
+// host where a video-hole quad with `overlay_plane_id` is drawn
+//.
+[ServiceSandbox=sandbox.mojom.Sandbox.kGpu]
+interface ExternalLayerRegistry {
+  Register(mojo_base.mojom.UnguessableToken overlay_plane_id,
+           uint32 ca_context_id);
+  Unregister(mojo_base.mojom.UnguessableToken overlay_plane_id);
+};

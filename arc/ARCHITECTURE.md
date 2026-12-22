@@ -79,6 +79,22 @@ or the app can reach must do what Arc's engine does, found with a CDP scenario r
 - keep the web feature disabled when Arc's engine had it off (FedCM; see the `web-features` golden).
 Never leave a lookup returning null where Chrome dereferences it: that's a crash on an ordinary page.
 
+## FairPlay (`arc/third_party/compass/`)
+
+Off unless `--enable-features=ArcFairPlay` is given (ArcMod's switch adds it); macOS 14 or later. The code comes from
+Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: Netflix), and nowhere else:
+
+- **Identity.** The tab sees Safari's user agent, sends no client hints, and has Safari's `navigator.vendor` and
+  `WebKitMediaKeys`. A throttle restarts a navigation that a redirect takes on or off the list, so the first request
+  a site gets already has the right identity. Service and shared workers still say Chrome.
+- **Playback.** The page's MediaSource and MediaKeys calls go over Mojo to a hidden WKWebView, one per document, that
+  plays them with Apple's FairPlay. Decryption stays in WebKit's processes. The GPU process shows its layer where the
+  page draws its video, so the page's own controls and captions are on top.
+- **Failure.** `ArcModProtectedMediaFailed` is posted with key system `com.apple.fps`, and ArcMod shows the site in its
+  own Safari view instead.
+
+License messages and keys are never logged. For tests, `ArcFairPlay:test_site/127.0.0.1` adds one more host.
+
 ## Host mode (patches)
 
 Chromium changes live only in `patches/*.patch` (applied by `sync-chromium.sh`). Keep them minimal and gated on
