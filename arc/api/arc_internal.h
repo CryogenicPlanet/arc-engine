@@ -114,6 +114,8 @@ ARC_EXPORT @interface ArcBrowser : NSObject
 @property(nonatomic, copy) NSString* windowIdentifier;
 // Adds or moves a page to this browser, or keeps it until that's possible.
 - (void)takePage:(ArcWebContents*)page active:(BOOL)active __attribute__((objc_direct));
+// Whether it still is going to add |page|.
+- (BOOL)isKeeping:(ArcWebContents*)page __attribute__((objc_direct));
 // Adds a page later than the app asked for it.
 - (void)takeLatePage:(ArcWebContents*)page __attribute__((objc_direct));
 // The browser of the window that shows a page, or |intended| if there is none.
@@ -191,8 +193,6 @@ ARC_EXPORT @interface ArcWebContents : NSObject
 - (void)closeIfOwned;
 - (content::WebContents*)webContents;
 - (std::unique_ptr<content::WebContents>)takeOwnedWebContents;
-// The opposite, for a page that waits for another browser.
-- (void)ownWebContents:(std::unique_ptr<content::WebContents>)contents __attribute__((objc_direct));
 - (BOOL)foregroundForInsertion;
 // The browser the app gave this page to last. A page without one (a preview) is the app's own, and stays without.
 - (void)setIntendedBrowser:(ArcBrowser*)browser __attribute__((objc_direct));

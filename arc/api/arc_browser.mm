@@ -149,8 +149,6 @@ void ReleaseMovedPage(content::WebContents* contents);
 - (void)placeWaitingPages __attribute__((objc_direct));
 - (void)placeWaitingPagesSoon __attribute__((objc_direct));
 - (void)letWaitingPagesGo __attribute__((objc_direct));
-- (void)letMovingPagesLeave __attribute__((objc_direct));
-- (BOOL)hasPageInOtherBrowser __attribute__((objc_direct));
 @end
 @interface ArcWebContents (CoreTabClosing)
 - (void)nativeContentsClosing __attribute__((objc_direct));
@@ -417,10 +415,6 @@ class CoreBrowserCloseState
       RunBatch(std::move(batch), false);
       auto browser = browser_;
       if (!native_closed_ && browser && !browser->IsDeleteScheduled()) {
-        [[ArcBrowser wrapperForBrowser:browser.get()] letMovingPagesLeave];
-      }
-      // Its last page leaving can already have closed it.
-      if (!native_closed_ && browser && !browser->IsDeleteScheduled()) {
         browser->GetWindow()->Close();
       }
       if (!native_closed_ && browser_) {
@@ -468,8 +462,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   BOOL _hasDelegateBridge;
   std::unique_ptr<ArcBrowserTabsObserver> _tabsObserver;
   std::shared_ptr<CoreBrowserCloseState> _closeState;
-  // Pages the app gave this browser while it couldn't take them. They belong to their wrappers, so nothing else can close
-  // them, and this keeps those as the browser would.
+  // Pages the app gave this browser while it couldn't take them. A page in another window stays there until it moves.
   NSMutableArray<ArcWebContents*>* _waitingPages;
 }
 @synthesize windowIdentifier = _windowIdentifier;
@@ -731,7 +724,7 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     }
   }
   // The end of a close is reported, but the end of a change that shows a dialog isn't.
-  if (_waitingPages.count && ![self isGone] && (!arc::IsClosing(_browser.get()) || [self hasPageInOtherBrowser])) {
+  if (_waitingPages.count && ![self isGone] && !arc::IsClosing(_browser.get())) {
     __weak ArcBrowser* weak_self = self;
     content::GetUIThreadTaskRunner({})->PostDelayedTask(FROM_HERE, base::BindOnce(^{
       ArcBrowser* browser __attribute__((objc_precise_lifetime)) = weak_self;
@@ -739,35 +732,11 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
     }), base::Milliseconds(100));
   }
 }
-// A page that waits belongs to its wrapper. Otherwise it would close with the window it comes from, such as Little Arc.
 - (void)keepWaiting:(ArcWebContents*)page {
   if (!_waitingPages) { _waitingPages = [NSMutableArray array]; }
   if (![_waitingPages containsObject:page]) { [_waitingPages addObject:page]; }
-  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents([page webContents]);
-  BrowserWindowInterface* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
-  // If that window's tabs are changing too, -placeWaitingPages comes back here.
-  if (!source || source->GetTabStripModel()->IsChanging()) { return; }
-  const base::AutoReset<bool> placing(&g_app_is_placing_page, true);
-  TabStripModel* from = source->GetTabStripModel();
-  [page ownWebContents:from->DetachWebContentsAtForInsertion(from->GetIndexOfWebContents([page webContents]))];
 }
-- (BOOL)hasPageInOtherBrowser {
-  for (ArcWebContents* page in _waitingPages) {
-    if ([page webContents] && tabs::TabInterface::MaybeGetFromContents([page webContents])) { return YES; }
-  }
-  return NO;
-}
-// This window is about to close, so pages that wait for another one can't stay in it.
-- (void)letMovingPagesLeave {
-  if ([self isGone] || _browser->GetTabStripModel()->IsChanging()) { return; }
-  NSMutableArray<ArcWebContents*>* leaving = [NSMutableArray array];
-  for (tabs::TabInterface* tab : *_browser->GetTabStripModel()) {
-    ArcWebContents* page = [ArcWebContents wrapperForWebContents:tab->GetContents()];
-    ArcBrowser* next = [page intendedBrowser];
-    if (next && next != self && [next->_waitingPages containsObject:page]) { [leaving addObject:page]; }
-  }
-  for (ArcWebContents* page in leaving) { [[page intendedBrowser] keepWaiting:page]; }
-}
+- (BOOL)isKeeping:(ArcWebContents*)page { return ![self isGone] && [_waitingPages containsObject:page]; }
 // This window closed after all. A page that is on screen goes to the window that shows it.
 - (void)letWaitingPagesGo {
   NSArray<ArcWebContents*>* pages = _waitingPages;
