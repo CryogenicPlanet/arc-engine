@@ -344,10 +344,12 @@ BrowserWindowInterface* BrowserFor(content::WebContents* contents) {
 }
 
 - (BOOL)activateTab:(NSError**)error {
+  [self returnToBrowser];
   content::WebContents* contents = [self webContents];
   BrowserWindowInterface* browser = contents ? BrowserFor(contents) : nullptr;
   const int index = browser ? browser->GetTabStripModel()->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
   if (index == TabStripModel::kNoTab) {
+    [self setWantsToBeActive:YES];
     if (error) { *error = PageError(3, @"The tab is not in a browser."); }
     return NO;
   }

@@ -13,6 +13,11 @@
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
@@ -270,6 +275,25 @@ void SetRendererIgnoreDisablePiPAttribute(content::WebContents* contents, bool e
 - (ArcBrowserContext*)arcmodBrowserContext {
   content::WebContents* contents = [self webContents];
   return contents ? [ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(contents->GetBrowserContext())] : nil;
+}
+// Where the page stands with its Browser, for ArcMod's problem recorder and live checks. Reads only; no addresses or names.
+// A page on screen without a Browser looks fine, but its links, menu, shortcuts and full screen do nothing.
+- (NSDictionary<NSString*, NSNumber*>*)arcmodBrowserState {
+  content::WebContents* contents = [self webContents];
+  if (!contents) { return nil; }
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  BrowserWindowInterface* browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  TabStripModel* strip = browser ? browser->GetTabStripModel() : nullptr;
+  content::WebContentsDelegate* delegate = browser ? BrowserWebContentsDelegate::From(browser) : nullptr;
+  return @{
+    @"hasBrowser" : @(browser != nullptr),
+    @"delegateIsBrowser" : @(delegate != nullptr && contents->GetDelegate() == delegate),
+    @"tabIndex" : @(strip ? strip->GetIndexOfWebContents(contents) : TabStripModel::kNoTab),
+    @"tabCount" : @(strip ? strip->count() : 0),
+    @"active" : @(strip != nullptr && strip->GetActiveWebContents() == contents),
+    @"closing" : @(browser != nullptr && arc::IsClosing(browser)),
+    @"windowNumber" : @(browser ? browser->GetWindow()->GetNativeWindow().GetNativeNSWindow().windowNumber : 0),
+  };
 }
 // Differs between two incognito sessions, which can share one ArcBrowserContext.
 - (NSString*)arcmodProfileInstance {

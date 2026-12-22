@@ -235,7 +235,7 @@ index f422e81db8..a135773626 100644
    // Verify if user is eligible for iOS promo, and attempt showing if they are.
    ios_promos_utils::VerifyIOSPromoEligibility(
 diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
-index e3026ddbf5..b8d10bdf07 100644
+index e3026ddbf5..fecf6ac7b8 100644
 --- a/chrome/browser/ui/browser.cc
 +++ b/chrome/browser/ui/browser.cc
 @@ -304,7 +304,10 @@ Browser::Browser(BrowserWindowCreateParams params)
@@ -262,7 +262,7 @@ index e3026ddbf5..b8d10bdf07 100644
            find_tab_helper->is_find_session_active()) {
          FindBarController::From(this)->find_bar();
        }
-@@ -614,6 +620,18 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+@@ -614,6 +620,20 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
  }
  
  void Browser::TabStripEmpty() {
@@ -274,6 +274,8 @@ index e3026ddbf5..b8d10bdf07 100644
 +    auto* unload = UnloadController::From(this);
 +    if (!unload->is_attempting_to_close_browser() &&
 +        !unload->force_skip_warning_user_on_close()) {
++      // This window stays, so it can take tabs again.
++      tab_strip_model_->StopClosingAll();
 +      return;
 +    }
 +  }
