@@ -23,6 +23,9 @@
 #include "base/feature_list.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/browser_process_platform_part.h"
+#include "chrome/browser/ui/browser_active_state_manager/browser_active_state_manager.h"
 #include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -35,8 +38,10 @@
 #include "chrome/browser/ui/views/eye_dropper/eye_dropper.h"
 #include "content/public/browser/eye_dropper.h"
 #include "components/sharing_message/sharing_dialog_data.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/user_education/common/new_badge/new_badge_controller.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/color/color_provider_key.h"
@@ -55,10 +60,12 @@
   NSWindow* __strong _window;
   base::OnceClosure _onClose;
   base::RepeatingClosure _onFullscreenChange;
+  base::RepeatingCallback<void(bool)> _onKeyChange;
 }
 - (instancetype)initWithWindow:(NSWindow*)window
                       onClose:(base::OnceClosure)onClose
-           onFullscreenChange:(base::RepeatingClosure)onFullscreenChange;
+           onFullscreenChange:(base::RepeatingClosure)onFullscreenChange
+                  onKeyChange:(base::RepeatingCallback<void(bool)>)onKeyChange;
 @end
 
 @interface ArcWebContents (BrowserWindowFullscreen)
@@ -80,14 +87,22 @@
 @implementation CoreWindowBindingTracker
 - (instancetype)initWithWindow:(NSWindow*)window
                       onClose:(base::OnceClosure)onClose
-           onFullscreenChange:(base::RepeatingClosure)onFullscreenChange {
+           onFullscreenChange:(base::RepeatingClosure)onFullscreenChange
+                  onKeyChange:(base::RepeatingCallback<void(bool)>)onKeyChange {
   if ((self = [super init])) {
     _window = window;
     _onClose = std::move(onClose);
     _onFullscreenChange = std::move(onFullscreenChange);
+    _onKeyChange = std::move(onKeyChange);
     for (NSNotificationName name in @[ NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification ]) {
       [NSNotificationCenter.defaultCenter addObserver:self
                                              selector:@selector(onFullscreenChange:)
+                                                 name:name
+                                               object:window];
+    }
+    for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification ]) {
+      [NSNotificationCenter.defaultCenter addObserver:self
+                                             selector:@selector(onKeyChange:)
                                                  name:name
                                                object:window];
     }
@@ -108,6 +123,14 @@
   base::RepeatingClosure changed = _onFullscreenChange;
   if (changed) {
     changed.Run();
+  }
+}
+- (void)onKeyChange:(NSNotification*)notification {
+  // As above: Chromium tells extensions and others, and the app may react.
+  __attribute__((objc_precise_lifetime)) CoreWindowBindingTracker* keep_alive = self;
+  base::RepeatingCallback<void(bool)> changed = _onKeyChange;
+  if (changed) {
+    changed.Run([notification.name isEqualToString:NSWindowDidBecomeKeyNotification]);
   }
 }
 - (void)onWindowWillClose:(NSNotification*)notification {
@@ -131,6 +154,38 @@ struct ArcBrowserWindow::NativeWindowBinding {
   NSWindow* __strong window = nil;
   CoreWindowBindingTracker* __strong tracker = nil;
 };
+
+namespace {
+
+bool ShowsPageIn(BrowserWindowInterface* browser, NSWindow* window) {
+  TabStripModel* tabs = browser->GetTabStripModel();
+  for (int i = 0; i < tabs->count(); ++i) {
+    content::WebContents* page = tabs->GetWebContentsAt(i);
+    if (page->GetVisibility() != content::Visibility::VISIBLE) {
+      continue;
+    }
+    NSView* view = page->GetNativeView().GetNativeNSView();
+    if (view && view.window == window && !view.hiddenOrHasHiddenAncestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Chrome's AppController does this, which Arc's app replaces. Extensions learn from it that Arc isn't in front.
+void CheckForNoKeyWindowSoon() {
+  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
+    return;  // the app is quitting
+  }
+  // AppKit takes the key status from one window before it gives it to the next.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce([] {
+    if (g_browser_process && g_browser_process->platform_part() && !NSApp.keyWindow) {
+      g_browser_process->platform_part()->key_window_notifier().NotifyNoKeyWindow();
+    }
+  }));
+}
+
+}  // namespace
 
 // ArcBrowserWindow::ArcLocationBar -----------------------------------------
 
@@ -503,8 +558,13 @@ void ArcBrowserWindow::SetNativeWindow(gfx::NativeWindow window) {
                onClose:base::BindOnce(&ArcBrowserWindow::ClearNativeWindow,
                                       weak_self)
     onFullscreenChange:base::BindRepeating(&ArcBrowserWindow::OnWindowFullscreenChanged,
+                                           weak_self)
+           onKeyChange:base::BindRepeating(&ArcBrowserWindow::OnWindowKeyChanged,
                                            weak_self)];
     ObservePageFullscreen();
+    if (native_window.keyWindow) {
+      UpdateActiveBrowser();
+    }
   }
 }
 
@@ -516,6 +576,87 @@ void ArcBrowserWindow::ClearNativeWindow() {
   binding->window = nil;
   binding->visible_window = gfx::NativeWindow();
   binding->tracker = nil;
+  // The window loses its key status after the tracker stopped listening.
+  CheckForNoKeyWindowSoon();
+  SetIsActiveBrowser(false);
+}
+
+void ArcBrowserWindow::OnWindowKeyChanged(bool is_key) {
+  if (is_key) {
+    UpdateActiveBrowser();
+  } else {
+    CheckForNoKeyWindowSoon();
+    SetIsActiveBrowser(false);
+  }
+}
+
+void ArcBrowserWindow::UpdateActiveBrowser() {
+  NSWindow* window = GetNativeWindow().GetNativeNSWindow();
+  if (!window) {
+    return;
+  }
+  std::vector<base::WeakPtr<ArcBrowserWindow>> behind;
+  base::WeakPtr<ArcBrowserWindow> front;
+  int front_rank = -1;
+  GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
+    if (browser->IsDeleteScheduled() || BrowserWindow::FromBrowser(browser)->AsBrowserView()) {
+      return true;
+    }
+    auto* candidate = static_cast<ArcBrowserWindow*>(browser->GetWindow());
+    if (candidate->GetNativeWindow().GetNativeNSWindow() != window) {
+      return true;
+    }
+    // While a Space slides in, two browsers can show a page. The one that leaves reports it, and this runs again.
+    auto* state = BrowserActiveStateManager::From(browser);
+    const int rank = ShowsPageIn(browser, window) ? 2 : state && state->IsActive() ? 1 : 0;
+    if (rank > front_rank) {
+      if (front) {
+        behind.push_back(front);
+      }
+      front = candidate->weak_factory_.GetWeakPtr();
+      front_rank = rank;
+    } else {
+      behind.push_back(candidate->weak_factory_.GetWeakPtr());
+    }
+    return true;
+  });
+  // This tells many observers, so any of these browsers can go away meanwhile.
+  for (const auto& browser_window : behind) {
+    if (browser_window) {
+      browser_window->SetIsActiveBrowser(false);
+    }
+  }
+  if (front) {
+    front->SetIsActiveBrowser(true);
+  }
+}
+
+void ArcBrowserWindow::SetIsActiveBrowser(bool active) {
+  if (!browser_ || is_closed_ || browser_->IsDeleteScheduled()) {
+    return;
+  }
+  auto* state = BrowserActiveStateManager::From(browser_.get());
+  if (!state) {
+    return;
+  }
+  if (active) {
+    state->DidBecomeActive();
+  } else {
+    state->DidBecomeInactive();
+  }
+}
+
+// static
+void ArcBrowserWindow::PageVisibilityChanged(base::WeakPtr<content::WebContents> page) {
+  auto* tab = page ? tabs::TabInterface::MaybeGetFromContents(page.get()) : nullptr;
+  BrowserWindowInterface* browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!browser || browser->IsDeleteScheduled() || BrowserWindow::FromBrowser(browser)->AsBrowserView()) {
+    return;
+  }
+  auto* window = static_cast<ArcBrowserWindow*>(browser->GetWindow());
+  if (window->IsActive()) {
+    window->UpdateActiveBrowser();
+  }
 }
 
 void ArcBrowserWindow::SetCloseCallback(base::OnceClosure close_callback) {

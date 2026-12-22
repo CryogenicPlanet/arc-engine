@@ -5,6 +5,7 @@
 #import "arc/browser/link_opening.h"
 #import "arc/browser/core_render_state.h"
 
+#include "arc/browser/arc_browser_window.h"
 #include "arc/browser/ui_hooks.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/memory/weak_ptr.h"
@@ -545,6 +546,9 @@ class ArcContentsObserver : public content::WebContentsObserver,
       if (owner) { owner.visibility = value; }
     });
     if (visibility == content::Visibility::VISIBLE) { [wrapper_ returnToBrowserSoon]; }
+    // Another Space in the same window can belong to another profile, and so to another browser.
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, base::BindOnce(&arc::ArcBrowserWindow::PageVisibilityChanged, web_contents()->GetWeakPtr()));
   }
   void DidChangeVisibleSecurityState() override {
     if (!web_contents()) { return; }

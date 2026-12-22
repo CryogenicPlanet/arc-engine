@@ -203,6 +203,9 @@ class ArcBrowserWindow : public BrowserWindow,
 
   void SetCloseCallback(base::OnceClosure close_callback);
 
+  // Call when |page| came on screen or left it. It decides which browser of the window in front is the active one.
+  static void PageVisibilityChanged(base::WeakPtr<content::WebContents> page);
+
   // ExclusiveAccessContext (the app owns fullscreen UI).
   Profile* GetProfile() override;
   void EnterFullscreen(const url::Origin& origin,
@@ -282,6 +285,11 @@ class ArcBrowserWindow : public BrowserWindow,
   void OnBrowserCreated(BrowserWindowInterface* browser) override;
 
   void ClearNativeWindow();
+  // Tells Chromium which window is in front, as BrowserView does. Extensions act on that window, among others.
+  void OnWindowKeyChanged(bool is_key);
+  // A window has one browser for each profile its Spaces use. The one that shows a page is the active one.
+  void UpdateActiveBrowser();
+  void SetIsActiveBrowser(bool active);
   // Arc's app puts the window in and out of full screen. These keep Chrome and the app in step.
   void OnWindowFullscreenChanged();
   void ObservePageFullscreen();
