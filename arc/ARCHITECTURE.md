@@ -86,12 +86,15 @@ Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: N
 
 - **Identity.** The tab sees Safari's user agent, sends no client hints, and has Safari's `navigator.vendor` and
   `WebKitMediaKeys`. A throttle restarts a navigation that a redirect takes on or off the list, so the first request
-  a site gets already has the right identity. Service and shared workers still say Chrome.
+  a site gets already has the right identity. A frame from another site inside a listed page is Chrome, in its request
+  and in its scripts. Two gaps: service and shared workers still say Chrome, and a POST that is redirected on or off
+  the list keeps the identity it started with, because its body can't be sent again.
 - **Playback.** The page's MediaSource and MediaKeys calls go over Mojo to a hidden WKWebView, one per document, that
   plays them with Apple's FairPlay. Decryption stays in WebKit's processes. The GPU process shows its layer where the
   page draws its video, so the page's own controls and captions are on top.
 - **Failure.** `ArcModProtectedMediaFailed` is posted with key system `com.apple.fps`, and ArcMod shows the site in its
-  own Safari view instead.
+  own Safari view instead. A player that closes three sessions without answering them may be skipping, so then ArcMod
+  asks (`gaveUp`). When Chromium's GPU process dies, the page may need a reload to show the picture again.
 
 License messages and keys are never logged. For tests, `ArcFairPlay:test_site/127.0.0.1` adds one more host.
 

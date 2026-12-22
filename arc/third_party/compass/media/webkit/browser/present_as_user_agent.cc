@@ -20,6 +20,7 @@
 #include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/reload_type.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -45,12 +46,27 @@ class PresentAsTabHelper
 
   // content::WebContentsObserver:
   void DidStartNavigation(content::NavigationHandle* handle) override {
-    // A page back from the back/forward cache keeps the identity it has.
-    if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument() ||
-        handle->IsServedFromBackForwardCache()) {
+    content::WebContents* contents = web_contents();
+    if (!handle->IsInPrimaryMainFrame()) {
+      // Another site in a listed site's frame would be asked for as Safari,
+      // like the page around it, while its scripts see Chrome. Make it Chrome
+      // in both. Chromium keeps the last answer for the tab's next frames, so
+      // the listed site's own frames need theirs too.
+      content::RenderFrameHost* parent = handle->GetParentFrame();
+      if (parent && !handle->IsSameDocument() &&
+          handle->GetURL().SchemeIsHTTPOrHTTPS() &&
+          contents->GetUserAgentOverride().ua_string_override ==
+              kSafariUserAgent) {
+        handle->SetIsOverridingUserAgent(
+            IsSafariSite(parent->GetMainFrame()->GetLastCommittedURL()) &&
+            IsSafariSite(handle->GetURL()));
+      }
       return;
     }
-    content::WebContents* contents = web_contents();
+    // A page back from the back/forward cache keeps the identity it has.
+    if (handle->IsSameDocument() || handle->IsServedFromBackForwardCache()) {
+      return;
+    }
     if (IsSafariSite(handle->GetURL())) {
       // No client hints: Safari sends none.
       contents->SetUserAgentOverride(
