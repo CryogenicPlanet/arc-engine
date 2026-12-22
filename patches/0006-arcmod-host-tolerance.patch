@@ -817,7 +817,7 @@ index c33be69016..06181a34c0 100644
      theme->background_position =
          GetNewTabBackgroundPositionCSS(*theme_provider);
 diff --git a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
-index 3bb00569eb..81b2afc636 100644
+index 3bb00569eb..8ff67a7623 100644
 --- a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
 +++ b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
 @@ -18,11 +18,13 @@
@@ -846,14 +846,17 @@ index 3bb00569eb..81b2afc636 100644
    ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(browser_element,
                                                                  event_type);
  }
-@@ -280,6 +285,27 @@ void ClearBrowsingDataHandler::HandleClearBrowsingData(
+@@ -280,6 +285,30 @@ void ClearBrowsingDataHandler::HandleClearBrowsingData(
    browsing_data::TimePeriod time_period =
        static_cast<browsing_data::TimePeriod>(period_selected);
  
 +  // ArcMod: the app keeps some sites' data in Safari's engine and clears it too.
 +  // Also when this page has been closed by then.
++  // "Hosted app data" alone asks for cookies too, but Chromium keeps them.
 +  const bool site_data =
-+      (remove_mask & content::BrowsingDataRemover::DATA_TYPE_COOKIES) != 0;
++      (remove_mask & content::BrowsingDataRemover::DATA_TYPE_COOKIES) != 0 &&
++      (origin_mask &
++       content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB) != 0;
 +  const bool cache =
 +      (remove_mask & content::BrowsingDataRemover::DATA_TYPE_CACHE) != 0;
 +  if (!arcmod::GetBrowsingDataClearedHook().is_null() &&
