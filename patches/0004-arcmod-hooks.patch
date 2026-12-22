@@ -373,7 +373,7 @@ index f0c512664f..87afc34856 100644
  }
  
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 1289aceab0..f3e563f11e 100644
+index 1289aceab0..1e70eb9182 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,8 @@
@@ -385,7 +385,15 @@ index 1289aceab0..f3e563f11e 100644
  #include <algorithm>
  #include <iterator>
  #include <map>
-@@ -3108,6 +3110,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+@@ -398,6 +400,7 @@
+ #include "content/public/browser/web_contents_view_delegate.h"
+ #include "content/public/browser/web_ui_url_loader_factory.h"
+ #include "content/public/browser/webui_config_map.h"
++#include "content/public/common/arc_host_scheme.h"
+ #include "content/public/common/buildflags.h"
+ #include "content/public/common/child_process_id.h"
+ #include "content/public/common/content_descriptors.h"
+@@ -3108,6 +3111,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
  void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
      base::CommandLine* command_line,
      int child_process_id) {
@@ -400,7 +408,7 @@ index 1289aceab0..f3e563f11e 100644
    crash_keys::AppendStringAnnotationsCommandLineSwitch(command_line);
  #if BUILDFLAG(IS_MAC)
    std::unique_ptr<metrics::ClientInfo> client_info =
-@@ -5811,6 +5821,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5811,6 +5822,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -411,7 +419,19 @@ index 1289aceab0..f3e563f11e 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7739,6 +7753,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7634,6 +7649,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+     mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
+   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+ 
++  // ArcMod: arc: is never another app's.
++  if (content::IsArcHostScheme(url.scheme())) {
++    return false;
++  }
++
+   // Direct launch schemes (google-chrome:, chromium:) are not supported on
+   // Android.
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+@@ -7739,6 +7759,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {
@@ -780,7 +800,7 @@ index cc38a6456a..f2e1221fc1 100644
               std::move(custom_permissions), GetDefaultShowDialogCallback());
  }
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 91501be296..98f65a4439 100644
+index 91501be296..c8ca9fa9ba 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
 @@ -4,6 +4,8 @@
@@ -792,7 +812,15 @@ index 91501be296..98f65a4439 100644
  #include <stddef.h>
  
  #include <algorithm>
-@@ -387,6 +389,11 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -52,6 +54,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/arc_host_scheme.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -387,6 +390,11 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
      }
    }
  
@@ -804,7 +832,7 @@ index 91501be296..98f65a4439 100644
    tab_object.split_view_id = -1;
    if (tab_interface) {
      std::optional<split_tabs::SplitTabId> split = tab_interface->GetSplit();
-@@ -1034,7 +1041,8 @@ ExtensionTabUtil::GetAllActiveWebContentsForContext(
+@@ -1034,7 +1042,8 @@ ExtensionTabUtil::GetAllActiveWebContentsForContext(
          if (browser_profile == profile ||
              browser_profile == incognito_profile) {
            TabListInterface* tab_list = TabListInterface::From(browser);
@@ -814,6 +842,17 @@ index 91501be296..98f65a4439 100644
              content::WebContents* tab_contents =
                  tab_list->GetActiveTab()->GetContents();
              CHECK(tab_contents);
+@@ -1139,6 +1148,10 @@ base::expected<GURL, std::string> ExtensionTabUtil::PrepareURLForNavigation(
+   // https://crbug.com/40155847.
+   url = url_formatter::FixupURL(url.spec());
+ 
++  // ArcMod: before the checks below, so arc://restart is refused like
++  // chrome://restart.
++  url = content::ArcHostURLToChromeURL(url);
++
+   // Reject invalid URLs.
+   if (!url.is_valid()) {
+     return base::unexpected(
 diff --git a/chrome/browser/permissions/chrome_permissions_client.cc b/chrome/browser/permissions/chrome_permissions_client.cc
 index fee3e45e9e..2d2d1e4b96 100644
 --- a/chrome/browser/permissions/chrome_permissions_client.cc

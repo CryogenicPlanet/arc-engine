@@ -240,7 +240,7 @@ struct HistoryEntrySnapshot {
     _contents = snapshot.contents;
     _entryIdentifier = snapshot.entry_id;
     _title = ArcNSString(snapshot.title);
-    _url = ArcNSURL(snapshot.url);
+    _url = ArcPageNSURL(snapshot.url);
     _isValid = snapshot.valid;
   }
   return self;

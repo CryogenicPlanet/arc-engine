@@ -1,3 +1,25 @@
+diff --git a/chrome/browser/profiles/profile_io_data.cc b/chrome/browser/profiles/profile_io_data.cc
+index bc36eda8ed..5282566980 100644
+--- a/chrome/browser/profiles/profile_io_data.cc
++++ b/chrome/browser/profiles/profile_io_data.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/url_constants.h"
+ #include "components/web_distiller/core/url_constants.h"
++#include "content/public/common/arc_host_scheme.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "net/net_buildflags.h"
+ #include "url/gurl.h"
+@@ -63,7 +64,8 @@ bool ProfileIOData::IsHandledProtocol(std::string_view scheme) {
+         // BUILDFLAG(IS_CHROMEOS)
+   });
+ 
+-  return kProtocolList.contains(scheme);
++  // ArcMod: without arc: here, a page could request it as an external protocol.
++  return kProtocolList.contains(scheme) || content::IsArcHostScheme(scheme);
+ }
+ 
+ // static
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
 index e472bcf216..0d5908f23c 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
@@ -41,8 +63,27 @@ index e472bcf216..0d5908f23c 100644
  };
  
  #endif  // CHROME_BROWSER_UI_BROWSER_WEB_CONTENTS_DELEGATE_BROWSER_WEB_CONTENTS_DELEGATE_H_
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
+index 773ec66181..101b70baaf 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -258,6 +258,14 @@ class TabStripModel {
+   // avoid doing meaningless or unhelpful work.
+   bool closing_all() const { return closing_all_; }
+ 
++  // ArcMod: ends closing_all() for a window that stays, because its close was
++  // cancelled or Arc's app keeps it without tabs. Chrome never needs this: its
++  // windows are gone once their last tab closes.
++  void StopClosingAll() { closing_all_ = false; }
++
++  // ArcMod: true during a change, when starting another one fails a CHECK.
++  bool IsChanging() const { return reentrancy_guard_; }
++
+   // Basic API /////////////////////////////////////////////////////////////////
+ 
+   // Determines if the specified index is contained within the TabStripModel.
 diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
-index e359e9cc62..fba7d3f2cf 100644
+index e359e9cc62..8e51f5e5c9 100644
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
 @@ -6,6 +6,7 @@
@@ -53,7 +94,42 @@ index e359e9cc62..fba7d3f2cf 100644
  #include "base/functional/bind.h"
  #include "base/location.h"
  #include "base/task/single_thread_task_runner.h"
-@@ -686,6 +687,15 @@ void UnloadController::OnTabStripModelChanged(
+@@ -93,6 +94,18 @@ std::pair<bool, bool> IsLastWindow(const BrowserWindowInterface* browser) {
+   return {last_window, last_window_for_profile};
+ }
+ 
++// ArcMod: a window of Arc's app stays when its close is cancelled, and gets new
++// tabs later. Pages that waited for it hear about that. Not for a window Chrome
++// drew itself.
++void ReportHostedWindowStays(BrowserWindowInterface* browser) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      !BrowserWindow::FromBrowser(browser)->AsBrowserView()) {
++    browser->GetTabStripModel()->StopClosingAll();
++    UnloadController::From(browser)->NotifyWindowCloseCancelled(
++        BrowserWindowInterface::ClosingStatus::kDeniedByUser);
++  }
++}
++
+ }  // namespace
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -459,6 +472,7 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
+   if (!is_attempting_to_close_browser()) {
+     if (!proceed) {
+       contents->SetClosedByUserGesture(false);
++      ReportHostedWindowStays(browser_);
+     }
+     return proceed;
+   }
+@@ -631,6 +645,7 @@ void UnloadController::CancelWindowClose() {
+   base::RepeatingCallback<void(bool)> on_close_confirmed =
+       std::move(on_close_confirmed_);
+   TransitionTo(State::kIdle);
++  ReportHostedWindowStays(browser_);
+   if (previous_state == State::kRunningBeforeUnloadForShutdown ||
+       previous_state == State::kBeforeUnloadConfirmed) {
+     CHECK(!on_close_confirmed.is_null());
+@@ -686,6 +701,15 @@ void UnloadController::OnTabStripModelChanged(
  }
  
  void UnloadController::TabStripEmpty() {
@@ -124,6 +200,74 @@ index 4ab8a9cf16..8df4b4f10e 100644
      recyclable_compositor_->Unsuspend();
      state_ = HasOwnCompositor;
    }
+diff --git a/content/browser/renderer_host/navigation_controller_impl.cc b/content/browser/renderer_host/navigation_controller_impl.cc
+index c5dd18784f..f296c3a4fd 100644
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -99,6 +99,7 @@
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/replaced_navigation_entry_data.h"
+ #include "content/public/browser/storage_partition.h"
++#include "content/public/common/arc_host_scheme.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_constants.h"
+ #include "content/public/common/content_features.h"
+@@ -449,6 +450,7 @@ blink::mojom::NavigationType GetNavigationType(
+ // Adjusts the original input URL if needed, to get the URL to actually load and
+ // the virtual URL, which may differ.
+ void RewriteUrlForNavigation(const GURL& original_url,
++                             bool is_renderer_initiated,
+                              BrowserContext* browser_context,
+                              GURL* url_to_load,
+                              GURL* virtual_url,
+@@ -457,7 +459,12 @@ void RewriteUrlForNavigation(const GURL& original_url,
+   // remove "view-source:" from the beginning of the URL to get the URL that
+   // will actually be loaded. This real URL won't be shown to the user, just
+   // used internally.
+-  *url_to_load = *virtual_url = original_url;
++  // ArcMod: arc://settings is chrome://settings from here on, the virtual URL
++  // too, so the handlers below and their reverse see the scheme they know.
++  // Never for a page's own navigation: those are refused before they get here,
++  // and if one weren't, arc: loads nothing.
++  *url_to_load = *virtual_url =
++      is_renderer_initiated ? original_url : ArcHostURLToChromeURL(original_url);
+   BrowserURLHandlerImpl::GetInstance()->RewriteURLIfNecessary(
+       url_to_load, browser_context, reverse_on_redirect);
+ }
+@@ -729,8 +736,8 @@ NavigationControllerImpl::CreateNavigationEntry(
+   GURL virtual_url = url;
+   bool reverse_on_redirect = false;
+   if (rewrite_virtual_urls) {
+-    RewriteUrlForNavigation(url, browser_context, &url_to_load, &virtual_url,
+-                            &reverse_on_redirect);
++    RewriteUrlForNavigation(url, is_renderer_initiated, browser_context,
++                            &url_to_load, &virtual_url, &reverse_on_redirect);
+   }
+   // Let the NTP override the navigation params and pretend that this is a
+   // browser-initiated, bookmark-like navigation.
+@@ -1754,7 +1761,9 @@ void NavigationControllerImpl::UpdateVirtualURLToURL(NavigationEntryImpl* entry,
+                                                      const GURL& new_url) {
+   GURL new_virtual_url(new_url);
+   if (BrowserURLHandlerImpl::GetInstance()->ReverseURLRewrite(
+-          &new_virtual_url, entry->GetVirtualURL(), browser_context_)) {
++          // ArcMod: a restored session can hold arc: here.
++          &new_virtual_url, ArcHostURLToChromeURL(entry->GetVirtualURL()),
++          browser_context_)) {
+     entry->SetVirtualURL(new_virtual_url);
+   }
+ }
+@@ -4720,8 +4729,9 @@ NavigationControllerImpl::CreateNavigationRequestFromLoadParams(
+   // that should be shown in the address bar.
+   if (node->IsOutermostMainFrame()) {
+     bool ignored_reverse_on_redirect = false;
+-    RewriteUrlForNavigation(params.url, browser_context_, &url_to_load,
+-                            &virtual_url, &ignored_reverse_on_redirect);
++    RewriteUrlForNavigation(params.url, params.is_renderer_initiated,
++                            browser_context_, &url_to_load, &virtual_url,
++                            &ignored_reverse_on_redirect);
+ 
+     // Both LoadDataWithBaseURL and Android PDF navigations are special cases
+     // that need to define a virtual URL to display, which differs from the
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
 index 031d41c19c..83168cd763 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
@@ -402,3 +546,66 @@ index 0000000000..98f7d18a71
 +}  // namespace content
 +
 +#endif  // CONTENT_PUBLIC_BROWSER_HOST_APP_HOOKS_H_
+diff --git a/content/public/common/arc_host_scheme.h b/content/public/common/arc_host_scheme.h
+new file mode 100644
+index 0000000000..786b24d816
+--- /dev/null
++++ b/content/public/common/arc_host_scheme.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 ArcMod. Arc's own name for Chrome's built-in pages.
++#ifndef CONTENT_PUBLIC_COMMON_ARC_HOST_SCHEME_H_
++#define CONTENT_PUBLIC_COMMON_ARC_HOST_SCHEME_H_
++
++#include <string_view>
++
++#include "base/command_line.h"
++#include "content/public/common/url_constants.h"
++#include "url/gurl.h"
++
++namespace content {
++
++// Arc's app shows chrome://settings as arc://settings and opens either. When it
++// hosts the engine, arc: is a scheme the browser owns, never an external
++// protocol, and a page may no more reach it than chrome:.
++// No document ever has it: ArcHostURLToChromeURL runs before a load starts, so
++// the committed URL, origin and virtual URL are all chrome:.
++inline bool IsArcHostScheme(std::string_view scheme) {
++  return scheme == "arc" &&
++         base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app");
++}
++
++inline GURL ArcHostURLToChromeURL(const GURL& url) {
++  if (!url.is_valid() || !IsArcHostScheme(url.scheme())) {
++    return url;
++  }
++  GURL::Replacements replacements;
++  replacements.SetSchemeStr(kChromeUIScheme);
++  GURL chrome_url = url.ReplaceComponents(replacements);
++  return chrome_url.is_valid() ? chrome_url : url;
++}
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_COMMON_ARC_HOST_SCHEME_H_
+diff --git a/content/public/common/url_utils.cc b/content/public/common/url_utils.cc
+index 5812b103a6..e35c6e586e 100644
+--- a/content/public/common/url_utils.cc
++++ b/content/public/common/url_utils.cc
+@@ -16,6 +16,7 @@
+ #include "base/strings/strcat.h"
+ #include "build/build_config.h"
+ #include "content/common/url_schemes.h"
++#include "content/public/common/arc_host_scheme.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/url_constants.h"
+ #include "net/base/url_util.h"
+@@ -96,7 +97,8 @@ bool IsSafeRedirectTarget(const GURL& from_url, const GURL& to_url) {
+           url::kContentScheme,
+ #endif
+       });
+-  if (HasWebUIScheme(to_url))
++  // ArcMod: arc: names the same pages as chrome:.
++  if (HasWebUIScheme(to_url) || IsArcHostScheme(to_url.scheme()))
+     return false;
+   if (!kUnsafeSchemes.contains(to_url.scheme())) {
+     return true;

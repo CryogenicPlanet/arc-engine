@@ -6,11 +6,14 @@
 #import <AppKit/AppKit.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/auto_reset.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/time/time.h"
+#include "content/public/common/arc_host_scheme.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "url/gurl.h"
 
@@ -39,11 +42,19 @@ inline std::u16string ArcUTF16(NSString* s) {
 inline NSURL* ArcNSURL(const GURL& url) {
   return url.is_valid() ? [NSURL URLWithString:ArcNSString(url.spec())] : nil;
 }
+// A page's address as the app shows it: arc://settings for chrome://settings. Arc's engine does this to the
+// URL of a page's web contents (0x44972d0). The engine itself only ever holds chrome:.
+inline NSURL* ArcPageNSURL(const GURL& url) {
+  return url.SchemeIs(content::kChromeUIScheme)
+      ? ArcNSURL(GURL("arc" + url.spec().substr(url.scheme().size()))) : ArcNSURL(url);
+}
+// The app's URLs, with arc: turned back into chrome:. It passes a page's own address back for its favicon,
+// permissions, cookies and as a link's initiator, and opens built-in pages by arc: itself.
 inline GURL ArcGURL(id url) {
   if ([url isKindOfClass:[NSURL class]]) {
-    return GURL(ArcUTF8([url absoluteString]));
+    return content::ArcHostURLToChromeURL(GURL(ArcUTF8([url absoluteString])));
   }
-  return [url isKindOfClass:[NSString class]] ? GURL(ArcUTF8(url)) : GURL();
+  return [url isKindOfClass:[NSString class]] ? content::ArcHostURLToChromeURL(GURL(ArcUTF8(url))) : GURL();
 }
 inline NSDate* ArcNSDate(base::Time t) {
   return t.is_null() ? nil : [NSDate dateWithTimeIntervalSince1970:t.InSecondsFSinceUnixEpoch()];
@@ -78,6 +89,8 @@ ARC_EXPORT @interface ArcBrowserContext : NSObject
 - (Profile*)profileForNewBrowser;
 // Pages without a window, closed when the profile goes away.
 - (void)trackOwnedContents:(ArcWebContents*)contents;
+// Those of them that belong in a window look for one again. For when a new one is ready.
+- (void)returnOwnedContentsToBrowsers __attribute__((objc_direct));
 - (void)closeLater:(std::unique_ptr<content::WebContents>)contents;
 @property(nonatomic, readonly) ArcBrowserContextID* id;
 // Per-profile service wrapper of |className| (preferences, history, ...), created once.
@@ -108,6 +121,14 @@ ARC_EXPORT @interface ArcBrowser : NSObject
 - (void)setDelegate:(id)delegate;
 - (void)setWindow:(NSWindow*)window;
 @property(nonatomic, copy) NSString* windowIdentifier;
+// Adds or moves a page to this browser, or keeps it until that's possible.
+- (void)takePage:(ArcWebContents*)page active:(BOOL)active __attribute__((objc_direct));
+// Whether it still is going to add |page|.
+- (BOOL)isKeeping:(ArcWebContents*)page __attribute__((objc_direct));
+// Adds a page later than the app asked for it.
+- (void)takeLatePage:(ArcWebContents*)page __attribute__((objc_direct));
+// The browser of the window that shows a page, or |intended| if there is none.
++ (ArcBrowser*)browserForWindow:(NSWindow*)window profile:(Profile*)profile intended:(ArcBrowser*)intended __attribute__((objc_direct));
 @end
 
 // ---- Internal events between packages (lead-owned) ---------------------------------------------------
@@ -136,7 +157,17 @@ BOOL ArcSessionsDidInsertWebContents(ArcBrowser* browser, content::WebContents* 
 // extensions: bind the regular-profile observer hook before Chrome initializes
 // profiles. Binding itself needs no initialized Chrome globals or UI task runner.
 namespace arc {
+// Where a copy of a page goes, kept while it waits for its browser.
+struct CopyPlace {
+  base::WeakPtr<content::WebContents> source;
+  base::WeakPtr<content::WebContents> opener;
+};
 void InstallExtensionProfileInitializationHook();
+// Whether a browser is closing: it's gone, closes its pages, or asks them whether it may close. Asking can take a while,
+// and can still be cancelled.
+bool IsClosing(BrowserWindowInterface* browser);
+// Makes |browser| answer again for a page in its tab strip, if no browser or another one does. Returns whether it did.
+bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterface* browser);
 // Held while the app itself selects a tab, so that it isn't asked to show the tab it just chose.
 base::AutoReset<bool> AppSelectsTab();
 // Lets the app decide where links open. Only for a browser hosted by the app.
@@ -172,6 +203,22 @@ ARC_EXPORT @interface ArcWebContents : NSObject
 - (content::WebContents*)webContents;
 - (std::unique_ptr<content::WebContents>)takeOwnedWebContents;
 - (BOOL)foregroundForInsertion;
+// The browser the app gave this page to last. A page without one (a preview) is the app's own, and stays without.
+- (void)setIntendedBrowser:(ArcBrowser*)browser __attribute__((objc_direct));
+- (ArcBrowser*)intendedBrowser __attribute__((objc_direct));
+// Set for a copy until a browser has it.
+- (void)setCopyPlace:(std::optional<arc::CopyPlace>)place __attribute__((objc_direct));
+- (std::optional<arc::CopyPlace>)copyPlace __attribute__((objc_direct));
+// The app selected or focused the page before a browser had it.
+- (void)setWantsToBeActive:(BOOL)wants __attribute__((objc_direct));
+- (BOOL)wantsToBeActive __attribute__((objc_direct));
+// Whether the app gave the page to a browser that doesn't have it.
+- (BOOL)needsBrowser __attribute__((objc_direct));
+- (BOOL)isOnScreen __attribute__((objc_direct));
+- (void)fitPageToView __attribute__((objc_direct));
+// Gives a page that belongs in a browser but has none back to one.
+- (void)returnToBrowser __attribute__((objc_direct));
+- (void)returnToBrowserSoon __attribute__((objc_direct));
 @end
 
 #endif  // ARC_API_ARC_INTERNAL_H_

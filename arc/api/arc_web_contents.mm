@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 #include "base/check.h"
+#include "base/logging.h"
+#include "base/time/time.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "base/functional/bind.h"
@@ -542,6 +544,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
       ArcWebContents* owner __attribute__((objc_precise_lifetime)) = weak_owner;
       if (owner) { owner.visibility = value; }
     });
+    if (visibility == content::Visibility::VISIBLE) { [wrapper_ returnToBrowserSoon]; }
   }
   void DidChangeVisibleSecurityState() override {
     if (!web_contents()) { return; }
@@ -627,6 +630,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
     PostCoreUI(^{
       if (native) { PostFocus(weak_owner, true); }
     });
+    [wrapper_ returnToBrowserSoon];
     // The app shows tabs by itself, so the focused page is what tells Chromium which tab is the active one.
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(&ActivateTab, native));
   }
@@ -680,7 +684,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
     if (flags & content::INVALIDATE_TYPE_URL) {
       auto* committed = native->GetController().GetLastCommittedEntry();
       const GURL& url = committed ? committed->GetVirtualURL() : native->GetVisibleURL();
-      state.url = ArcNSURL(url.is_empty() ? native->GetVisibleURL() : url);
+      state.url = ArcPageNSURL(url.is_empty() ? native->GetVisibleURL() : url);
       // Native 4385614 captures the old signed32 value and advances immediately,
       // even if its queued delivery is subsequently canceled by wrapper death.
       state.identifier = std::bit_cast<int32_t>(next_navigation_id_++);
@@ -818,6 +822,10 @@ uint64_t NextDiagnosticID() {
   });
   return YES;
 }
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.window) { [_hostedPage returnToBrowserSoon]; }
+}
 - (void)passFocusToPage {
   ArcWebContents* contents __attribute__((objc_precise_lifetime)) = _hostedPage;
   NSView* page = [contents renderWidgetHostView];
@@ -851,6 +859,12 @@ uint64_t NextDiagnosticID() {
   int32_t _sessionIdentifier;
   ArcSessionID* _restorationSessionID;
   WebContentsHostView* _hostView;
+  __weak ArcBrowser* _intendedBrowser;
+  BOOL _belongsInBrowser;
+  BOOL _isReturningToBrowser;
+  BOOL _reportedNoBrowser;
+  std::optional<arc::CopyPlace> _copyPlace;
+  BOOL _wantsToBeActive;
 }
 @synthesize title = _title, url = _url, selectedText = _selectedText, favicon = _favicon;
 @synthesize isLoading = _isLoading, loadProgress = _loadProgress, isReadyToDisplay = _isReadyToDisplay;
@@ -907,9 +921,10 @@ uint64_t NextDiagnosticID() {
   [[ArcBrowserContext wrapperForProfile:profile] trackOwnedContents:wrapper];
   return wrapper;
 }
-// A new tab with this tab's navigation history (Chrome's duplicate tab), owned by the wrapper until a browser
-// takes it, like +createWithProfile:configuration:.
+// A new tab with this tab's navigation history (Chrome's duplicate tab), in this tab's browser. The app makes one for a
+// favorite whose page moves into a split view, for example, and doesn't give it to a browser itself.
 - (ArcWebContents*)clone {
+  [self returnToBrowser];
   content::WebContents* native = [self webContents];
   if (!native) {
     return nil;
@@ -921,7 +936,92 @@ uint64_t NextDiagnosticID() {
   ArcContentsData::FromWebContents(wrapper->_ownedContents.get())->wrapper = nil;
   [[ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(native->GetBrowserContext())]
       trackOwnedContents:wrapper];
+  // Arc's engine (recorded 2026-12-22): a copy goes right after its page, in the same browser and tab group. It isn't
+  // active, the active tab becomes its opener, it keeps the page's size, and the app isn't told about a new tab: it asked
+  // for the copy, and gives it to no browser itself. All of that still holds if the browser, or the page, has to wait.
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(native);
+  ArcBrowser* browser = tab ? [ArcBrowser wrapperForBrowser:tab->GetBrowserWindowInterface()]
+                            : _belongsInBrowser ? _intendedBrowser : nil;
+  if (browser || (!tab && _belongsInBrowser)) {
+    BrowserWindowInterface* window = [browser browser];
+    content::WebContents* active = window ? window->GetTabStripModel()->GetActiveWebContents() : nullptr;
+    wrapper->_copyPlace = arc::CopyPlace{native->GetWeakPtr(), active ? active->GetWeakPtr() : nullptr};
+    wrapper->_ownedContents->Resize(gfx::Rect(native->GetSize()));
+    [wrapper setIntendedBrowser:browser];
+    [browser takePage:wrapper active:NO];
+  }
   return wrapper;
+}
+- (void)setIntendedBrowser:(ArcBrowser*)browser {
+  _intendedBrowser = browser;
+  _belongsInBrowser = YES;
+}
+- (ArcBrowser*)intendedBrowser { return _intendedBrowser; }
+- (void)setCopyPlace:(std::optional<arc::CopyPlace>)place { _copyPlace = std::move(place); }
+- (std::optional<arc::CopyPlace>)copyPlace { return _copyPlace; }
+- (void)setWantsToBeActive:(BOOL)wants { _wantsToBeActive = wants; }
+- (BOOL)wantsToBeActive { return _wantsToBeActive || _hasFocus; }
+- (BOOL)needsBrowser {
+  if (!_belongsInBrowser || !_contents || _closing || _contents->IsBeingDestroyed()) { return NO; }
+  if (_ownedContents) { return YES; }
+  // The app moved it, but it's still in the browser it was in.
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(_contents.get());
+  return tab && tab->GetBrowserWindowInterface() != [_intendedBrowser browser];
+}
+- (BOOL)isOnScreen {
+  NSView* view = _contents ? _contents->GetNativeView().GetNativeNSView() : nil;
+  return view.window.visible && !view.hiddenOrHasHiddenAncestor &&
+         _contents->GetVisibility() == content::Visibility::VISIBLE;
+}
+// A tab strip gives a page it adds the size of its active tab.
+- (void)fitPageToView {
+  NSView* view = _contents ? _contents->GetNativeView().GetNativeNSView() : nil;
+  NSView* host = view.superview;
+  if (!host) { return; }
+  if (host == _hostView || [host isMemberOfClass:[WebContentsPaneHostView class]]) { view.frame = host.bounds; }
+}
+// A page on screen without a browser looks fine, but its links, shortcuts and full screen do nothing. However it got
+// there, this gives it back. It doesn't focus or reload the page, and the app isn't told about a new tab.
+- (void)returnToBrowser {
+  content::WebContents* native = _contents.get();
+  if (!native || _closing || native->IsBeingDestroyed() || browser_shutdown::IsTryingToQuit()) { return; }
+  if (auto* tab = tabs::TabInterface::MaybeGetFromContents(native)) {
+    BrowserWindowInterface* browser = tab->GetBrowserWindowInterface();
+    if (browser && arc::RestoreBrowserDelegate(native, browser)) {
+      LOG(ERROR) << "Arc: a page's window didn't answer for it; fixed";
+    }
+    return;
+  }
+  if (!_ownedContents) { return; }  // Someone else's, such as an extension's pop-up.
+  if ([_intendedBrowser isKeeping:self]) { return; }
+  if (!_belongsInBrowser) {
+    // The app's own, such as a preview. As in Arc's engine it stays without a browser, but if someone uses it as a tab,
+    // this line says why its links do nothing.
+    if (_hasFocus && !_reportedNoBrowser) {
+      _reportedNoBrowser = YES;
+      LOG(ERROR) << "Arc: the app never gave the focused page to a window";
+    }
+    return;
+  }
+  ArcBrowser* browser = [ArcBrowser browserForWindow:native->GetNativeView().GetNativeNSView().window
+                                             profile:Profile::FromBrowserContext(native->GetBrowserContext())
+                                            intended:_intendedBrowser];
+  if (!browser) { return; }
+  [self setIntendedBrowser:browser];
+  [browser takeLatePage:self];
+  if (!_ownedContents) { LOG(ERROR) << "Arc: a page had no window; gave it back to one"; }
+}
+// After the app is done showing the page: it can still give it to a browser itself.
+- (void)returnToBrowserSoon {
+  if (_isReturningToBrowser) { return; }
+  _isReturningToBrowser = YES;
+  __weak ArcWebContents* weak_self = self;
+  content::GetUIThreadTaskRunner({})->PostDelayedTask(FROM_HERE, base::BindOnce(^{
+    ArcWebContents* page __attribute__((objc_precise_lifetime)) = weak_self;
+    if (!page) { return; }
+    page->_isReturningToBrowser = NO;
+    [page returnToBrowser];
+  }), base::Milliseconds(300));
 }
 - (instancetype)initWithWebContents:(const void*)contents {
   if ((self = [super init])) {
@@ -934,7 +1034,7 @@ uint64_t NextDiagnosticID() {
     _diagnosticId = @(NextDiagnosticID());
     _services = [NSMutableDictionary dictionary];
     self.title = native->GetTitle().empty() ? nil : ArcNSString(native->GetTitle());
-    self.url = ArcNSURL(native->GetVisibleURL());
+    self.url = ArcPageNSURL(native->GetVisibleURL());
     self.selectedText = nil;
     self.isLoading = native->ShouldShowLoadingUI();
     self.loadProgress = 0;
@@ -1181,6 +1281,11 @@ uint64_t NextDiagnosticID() {
         [ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(_ownedContents->GetBrowserContext())];
     [context closeLater:std::move(_ownedContents)];
   } else if (_contents) {
+    // It closes in the window it's in, and stays there if it refuses. A move that still waits for another window is off.
+    auto* tab = tabs::TabInterface::MaybeGetFromContents(_contents.get());
+    if (ArcBrowser* browser = tab ? [ArcBrowser wrapperForBrowser:tab->GetBrowserWindowInterface()] : nil) {
+      [self setIntendedBrowser:browser];
+    }
     content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
         [](base::WeakPtr<content::WebContents> contents) {
           // Arc's idle native route is WebContents::Close, including the Mac

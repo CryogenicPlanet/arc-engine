@@ -11,7 +11,7 @@ index 00fb18e0d1..942fbfe11f 100644
      "//base/allocator:buildflags",
      "//build:chromeos_buildflags",
 diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
-index 52f120d73c..619f347275 100644
+index 52f120d73c..0058f1fdc8 100644
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
 @@ -4,6 +4,8 @@
@@ -23,7 +23,28 @@ index 52f120d73c..619f347275 100644
  #include <functional>
  #include <memory>
  #include <optional>
-@@ -652,6 +654,11 @@ void ChromeContentRendererClient::ExposeInterfacesToBrowser(
+@@ -133,6 +135,7 @@
+ #include "components/web_distiller/core/web_distiller_features.h"
+ #include "components/web_distiller/core/web_distiller_switches.h"
+ #include "components/webapps/renderer/web_page_metadata_agent.h"
++#include "content/public/common/arc_host_scheme.h"
+ #include "content/public/common/content_constants.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/content_switches.h"
+@@ -528,6 +531,12 @@ void ChromeContentRendererClient::RenderThreadStarted() {
+   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs(
+       native_scheme);
+ 
++  // ArcMod: a page can't link to, open, frame or fetch arc:, like chrome:.
++  if (content::IsArcHostScheme("arc")) {
++    WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(
++        WebString::FromAscii("arc"));
++  }
++
+   // chrome-search: and chrome-distiller: pages  should not be accessible by
+   // normal content, and should also be unable to script anything but themselves
+   // (to help limit the damage that a corrupt page could cause).
+@@ -652,6 +661,11 @@ void ChromeContentRendererClient::ExposeInterfacesToBrowser(
  
  void ChromeContentRendererClient::RenderFrameCreated(
      content::RenderFrame* render_frame) {
@@ -35,7 +56,7 @@ index 52f120d73c..619f347275 100644
    ChromeRenderFrameObserver* render_frame_observer =
        new ChromeRenderFrameObserver(render_frame, web_cache_impl_.get());
    service_manager::BinderRegistry* registry = render_frame_observer->registry();
-@@ -1510,6 +1517,10 @@ ChromeContentRendererClient::CreateSpeechRecognitionClient(
+@@ -1510,6 +1524,10 @@ ChromeContentRendererClient::CreateSpeechRecognitionClient(
  
  void ChromeContentRendererClient::RunScriptsAtDocumentStart(
      content::RenderFrame* render_frame) {
