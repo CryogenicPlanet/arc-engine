@@ -34,8 +34,8 @@ This file keeps the plan and technical notes for the open items.
 - **Boosts' color filters** need a renderer transport. Unapplied drafts
   (`renderer_effects_*_proposal.patch`) are in git history before the 2026-10-24 cleanup.
 - **`webContentsRenderViewReady:`**: Arc's engine sends it rarely (8 of about 60 recorded launches).
-  Find its producer (bridge slot 0x4447d6c in ArcCore 1.170) with an lldb backtrace on the
-  `trace156` app before sending it.
+  Ours sends it whenever a page's process is live again (188a6b8b), which takes Arc's crashed-page screen away. When
+  Arc's engine sends it is still unknown; its producer is bridge slot 0x4447d6c in ArcCore 1.170.
 - **Recheck against the recordings:** the focused-field properties (`undoableFieldActive`,
   `freeformTextFieldActive`, `passwordTextFieldActive`, `hasDirtyTextField`, `hadFormOrUserEdits`)
   were last seen not updating after creation; ours asked `decidePolicyForNavigationAction:` for a
