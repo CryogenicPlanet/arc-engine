@@ -83,7 +83,8 @@ the tests check the boundary between the two:
   API: tabs, profiles, downloads, dialogs, imports and more.
 - Each scenario is recorded on Arc's own engine first; those recordings are in `results/golden/`.
   Then it runs on ours, and `tests/recorder/diff.py` compares the two transcripts call by call.
-- `tests/recorder/callbacks.py` checks our source for each of those callbacks: we make it, or the script says why not.
+- `tests/recorder/callbacks.py` checks our source for each of those callbacks: we make it, or the script says why not. It also
+  checks that our Chromium patches run every hook that `arc/` sets. Both package scripts run it first.
 
 A method counts as done when no scenario that uses it shows a missing call or a different result.
 

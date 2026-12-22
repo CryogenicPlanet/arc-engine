@@ -15,6 +15,7 @@ CHROMIUM="$(sed -n 's/^MAJOR=//p;s/^MINOR=//p;s/^BUILD=//p;s/^PATCH=//p' "$SRC/c
   || { echo "tag $TAG must be v<ArcMod version>@$CHROMIUM"; exit 1; }
 [ -d "$FRAMEWORK" ] || { echo "missing $FRAMEWORK (build out/Release first)"; exit 1; }
 [ -z "$(git -C "$E" status --porcelain --untracked-files=no)" ] || { echo "commit your changes first: the release must match a commit"; exit 1; }
+python3 "$E/tests/recorder/callbacks.py" || { echo "the engine no longer calls something that Arc's app needs (above)"; exit 1; }
 
 STAGE="$E/dist/stage-$TAG"
 ZIP="$E/dist/ArcCore-$CHROMIUM-arm64.zip"

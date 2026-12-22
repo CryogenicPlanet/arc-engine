@@ -2,8 +2,10 @@
 """Checks that the engine can make every callback Arc's app handles.
 
 Each entry of app_callbacks.inc needs a message in arc/ that running code can get to, or a reason in SILENT.
-A declaration, a respondsToSelector: check or a function nobody calls doesn't count. It goes by names in the source,
-so it can't tell whether the call comes at the right moment; the recordings do that. It only reads files:
+A declaration, a respondsToSelector: check or a function nobody calls doesn't count. Each hook that arc/ sets has to run
+in a Chromium patch, and each observation has to start. It goes by names in the source, so it doesn't see that code comes
+after a return or in a branch that never runs, or that a call comes at the wrong moment; the recordings and the live
+checks do that. It only reads files. package-engine.sh and package-release.sh run it:
 
   python3 tests/recorder/callbacks.py
 """
@@ -206,15 +208,45 @@ def sources():
             yield path
 
 
-def reached(found, text):
+def patched_files():
+    """The lines our patches add to Chromium, without comments, for each file."""
+    for patch in sorted(glob.glob(os.path.join(ROOT, "patches/*.patch"))):
+        for part in re.split(r"^diff --git ", open(patch).read(), flags=re.M)[1:]:
+            added = "".join(line[1:] for line in part.splitlines(True) if line.startswith("+") and not line.startswith("+++ "))
+            yield strip(added)
+
+
+def runs(hook, text):
+    """Whether |text| runs |hook|: directly, or through the variable it was put in."""
+    if re.search(rf"\b{hook}\(\)\s*\.\s*Run\s*\(", text):
+        return True
+    for match in re.finditer(rf"\b({IDENT})\s*=\s*(?:\w+::)*{hook}\(\)", text):
+        # Up to where the same name is used for something else.
+        rest = re.split(rf"\b{match.group(1)}\s*=[^=]", text[match.end():])[0]
+        if re.search(rf"\b{match.group(1)}\s*\.\s*Run\s*\(", rest):
+            return True
+    return False
+
+
+def unused_connections(everything, live, patched):
+    """What arc/ sets up with Chromium but nothing uses: hooks that no patch runs, and observations that never start."""
+    for path, text in everything:
+        for hook in re.findall(r"\b(Get\w+Hook)\(\)\s*=(?!=)", text):
+            if not any(runs(hook, added) for added in patched):
+                yield f"{hook} is set in {path}, but no patch runs it"
+        for member in re.findall(r"\bbase::Scoped(?:MultiSource)?Observation<[^;{}]*>\s*(\w+)\s*\{", text):
+            if not any(re.search(rf"\b{member}\s*\.\s*(?:Observe|AddObservation)\s*\(", body) for body in live[os.path.splitext(path)[0]]):
+                yield f"{member} in {path} never starts to observe"
+
+
+def reached(found, text, patched):
     """The functions that something calls, starting from those the system, Chromium or Arc's app calls."""
     api = set()
     for line in open(os.path.join(ROOT, "arc/tools/arccore-1.170.0-objc.tsv")):
         row = line.rstrip("\n").split("\t")
         if row[0] == "M":
             api.add(row[3])
-    patches = "".join(open(p).read() for p in glob.glob(os.path.join(ROOT, "patches/*.patch")))
-    chromium_calls = set(re.findall(IDENT, "".join(l for l in patches.splitlines(True) if l.startswith("+"))))
+    chromium_calls = set(re.findall(IDENT, "\n".join(patched)))
     # Chromium calls its observers and delegates, also those defined away from their class.
     overrides = set(re.findall(r"(" + IDENT + r")\s*\([^;{}]*\)[^;{}()]*\boverride\b", text))
     by_name = {}
@@ -246,7 +278,8 @@ def messages_sent(body):
 def main():
     everything = [(os.path.relpath(path, ROOT), without_declarations(strip(open(path).read()))) for path in sources()]
     found = [(n, h, b, path) for path, text in everything for n, h, b in functions(text) if n]
-    live = reached(found, "\n".join(text for _, text in everything))
+    patched = list(patched_files())
+    live = reached(found, "\n".join(text for _, text in everything), patched)
     senders = {}
     for function in found:
         for sent in messages_sent(function[2]):
@@ -258,14 +291,20 @@ def main():
     problems, stale = [], []
     for callback in sorted(callbacks):
         sending = senders.get(callback, [])
-        running = [f for f in sending if id(f) in live]
-        if running and callback in silent:
-            stale.append(f"{callback} is sent now ({running[0][3]}, {running[0][0]}): remove it from SILENT")
-        elif sending and not running and callback not in silent:
+        senders_live = [f for f in sending if id(f) in live]
+        if senders_live and callback in silent:
+            stale.append(f"{callback} is sent now ({senders_live[0][3]}, {senders_live[0][0]}): remove it from SILENT")
+        elif sending and not senders_live and callback not in silent:
             problems.append(f"{callback} is only sent by {sending[0][0]} in {sending[0][3]}, which nothing calls")
         elif not sending and callback not in silent:
             problems.append(f"{callback} isn't sent")
     missing = len(problems)
+    # A class in a header has its functions in the source file of the same name.
+    running = {os.path.splitext(path)[0]: [] for path, _ in everything}
+    for function in found:
+        if id(function) in live:
+            running[os.path.splitext(function[3])[0]].append(function[2])
+    problems += sorted(set(unused_connections(everything, running, patched)))
     problems += stale + [f"{callback} isn't a callback: remove it from SILENT" for callback in sorted(set(silent) - callbacks)]
     for problem in problems:
         print(problem)
