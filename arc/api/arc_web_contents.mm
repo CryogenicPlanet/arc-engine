@@ -34,6 +34,7 @@
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/autofill/autofill_client_provider.h"
 #include "chrome/browser/ui/autofill/autofill_client_provider_factory.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tab_contents/core_tab_helper.h"
 #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
@@ -893,6 +894,22 @@ void SwipeOutOfPage(content::WebContents* contents, bool forward) {
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   if (self.window) { [_hostedPage returnToBrowserSoon]; }
+}
+// The three-finger swipe between pages. Not passed on, also when there's nowhere to go or it's up or down: Arc's window
+// takes the ones it gets for a change of Space.
+- (void)swipeWithEvent:(NSEvent*)event {
+  const CGFloat delta = event.deltaX;
+  content::WebContents* contents = [_hostedPage webContents];
+  if (delta == 0 || !contents) { return; }
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](base::WeakPtr<content::WebContents> page, bool back) {
+        if (!page || !tabs::TabInterface::MaybeGetFromContents(page.get())) { return; }
+        if (back && chrome::CanGoBack(page.get())) {
+          chrome::GoBack(page.get());
+        } else if (!back && chrome::CanGoForward(page.get())) {
+          chrome::GoForward(page.get());
+        }
+      }, contents->GetWeakPtr(), delta > 0));
 }
 - (void)passFocusToPage {
   ArcWebContents* contents __attribute__((objc_precise_lifetime)) = _hostedPage;
