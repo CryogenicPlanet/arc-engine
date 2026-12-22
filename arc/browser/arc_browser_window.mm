@@ -858,6 +858,9 @@ void ArcBrowserWindow::OnWindowFullscreenChanged() {
 void ArcBrowserWindow::UpdateExclusiveAccessBubble(
     const ExclusiveAccessBubbleParams& params,
     ExclusiveAccessBubbleHideCallback first_hide_callback) {
+  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
+    return;
+  }
   // Chromium calls this while it closes or switches tabs, and the app must not run in the middle of that. If the page
   // closes first, this keeps the app's side of it until the app has heard that the pointer is back.
   ArcWebContents* told = told_pointer_lock_ ? told_pointer_lock_->owner : nil;
