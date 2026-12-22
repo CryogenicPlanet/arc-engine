@@ -135,4 +135,4 @@ engine. Coding agents working on this repo should read [AGENTS.md](AGENTS.md) fi
 
 ## License
 
-MIT, for our own work. Chromium stays under its own BSD-style license, and material taken from Arc's engine belongs to The Browser Company. See [LICENSE](LICENSE).
+MIT, for our own work. Chromium stays under its own BSD-style license, and material taken from Arc's engine belongs to The Browser Company. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
