@@ -75,6 +75,33 @@ index a6213b7..3db1427 100644
    if (local_state->HasPrefPath(prefs::kProfilesLastActive)) {
      // Make a copy because the list might change in the calls to GetProfile.
      const base::ListValue profile_list =
+diff --git a/chrome/browser/ui/profiles/profile_error_dialog.cc b/chrome/browser/ui/profiles/profile_error_dialog.cc
+index 3a64be4233..e076d40ba3 100644
+--- a/chrome/browser/ui/profiles/profile_error_dialog.cc
++++ b/chrome/browser/ui/profiles/profile_error_dialog.cc
+@@ -8,6 +8,7 @@
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notimplemented.h"
+ #include "build/branding_buildflags.h"
+@@ -69,10 +70,10 @@ void ShowProfileErrorDialog(ProfileErrorType type,
+       l10n_util::GetStringUTF16(IDS_PROFILE_ERROR_DIALOG_CHECKBOX),
+       base::BindOnce(&OnProfileErrorDialogDismissed, diagnostics));
+ #else   // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-  chrome::ShowWarningMessageBoxAsync(
+-      gfx::NativeWindow(),
+-      l10n_util::GetStringUTF16(IDS_PROFILE_ERROR_DIALOG_TITLE),
+-      l10n_util::GetStringUTF16(message_id));
++  // ArcMod: Arc's engine only logs here. The alert would hold up the whole app
++  // at launch until someone presses OK, even for a profile that nothing uses.
++  LOG(ERROR) << "Profile error " << static_cast<int>(type) << ": "
++             << l10n_util::GetStringUTF8(message_id);
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+ 
+ #endif  // BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/common/chrome_content_client.cc b/chrome/common/chrome_content_client.cc
 index c845ef3303..ae8b5598c2 100644
 --- a/chrome/common/chrome_content_client.cc
