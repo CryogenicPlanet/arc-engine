@@ -1035,7 +1035,7 @@ index 4f9391f82e..c5a6861b19 100644
    LogDesktopLinkGenerationCopiedLinkType(
        shared_highlighting::LinkGenerationCopiedLinkType::
 diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
-index efab23b347..df9885cb3a 100644
+index efab23b347..8839f561d7 100644
 --- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
 +++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
 @@ -6,8 +6,10 @@
@@ -1049,47 +1049,53 @@ index efab23b347..df9885cb3a 100644
  #include "chrome/browser/glic/host/guest_util.h"
  #include "chrome/browser/glic/public/glic_enabling.h"
  #include "chrome/browser/profiles/profile.h"
-@@ -178,11 +180,17 @@ - (BOOL)canNavigateInDirection:(history_swiper::NavigationDirection)direction
+@@ -24,6 +26,7 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/preloading.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -178,6 +181,18 @@ - (BOOL)canNavigateInDirection:(history_swiper::NavigationDirection)direction
      return NO;
    }
  
--  if (direction == history_swiper::kForwards) {
--    return chrome::CanGoForward(webContents);
--  } else {
--    return chrome::CanGoBack(webContents);
-+  const bool forward = direction == history_swiper::kForwards;
-+  if (forward ? chrome::CanGoForward(webContents)
-+              : chrome::CanGoBack(webContents)) {
-+    return YES;
-   }
-+  if (const auto& hook = arcmod::GetCanSwipeOutOfPageHook();
-+      hook && base::CommandLine::ForCurrentProcess()->HasSwitch(
-+                  "arcmod-host-app")) {
-+    return hook.Run(webContents, forward);
++  // ArcMod: Arc itself returns from a tab to the one that opened it. Chrome's
++  // own way back to the opener would close the tab without telling the app.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    const bool forward = direction == history_swiper::kForwards;
++    content::NavigationController& history = webContents->GetController();
++    if (forward ? history.CanGoForward() : history.CanGoBack()) {
++      return YES;
++    }
++    const auto& hook = arcmod::GetCanSwipeOutOfPageHook();
++    return hook && hook.Run(webContents, forward);
 +  }
-+  return NO;
- }
- 
- - (void)navigateInDirection:(history_swiper::NavigationDirection)direction
-@@ -192,7 +200,17 @@ - (void)navigateInDirection:(history_swiper::NavigationDirection)direction
++
+   if (direction == history_swiper::kForwards) {
+     return chrome::CanGoForward(webContents);
+   } else {
+@@ -192,6 +207,19 @@ - (void)navigateInDirection:(history_swiper::NavigationDirection)direction
      return;
    }
  
--  if (direction == history_swiper::kForwards) {
-+  const bool forward = direction == history_swiper::kForwards;
-+  if (const auto& hook = arcmod::GetSwipeOutOfPageHook();
-+      hook &&
-+      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
-+      !(forward ? chrome::CanGoForward(webContents)
-+                : chrome::CanGoBack(webContents))) {
-+    hook.Run(webContents, forward);
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    const bool forward = direction == history_swiper::kForwards;
++    content::NavigationController& history = webContents->GetController();
++    if (forward && history.CanGoForward()) {
++      history.GoForward();
++    } else if (!forward && history.CanGoBack()) {
++      history.GoBack();
++    } else if (const auto& hook = arcmod::GetSwipeOutOfPageHook()) {
++      hook.Run(webContents, forward);
++    }
 +    return;
 +  }
 +
-+  if (forward) {
+   if (direction == history_swiper::kForwards) {
      chrome::GoForward(webContents);
    } else {
-     chrome::GoBack(webContents);
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
 index 9afc7ce950..3d8fe2eaae 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc

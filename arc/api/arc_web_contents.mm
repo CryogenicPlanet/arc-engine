@@ -34,7 +34,6 @@
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/autofill/autofill_client_provider.h"
 #include "chrome/browser/ui/autofill/autofill_client_provider_factory.h"
-#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tab_contents/core_tab_helper.h"
 #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
@@ -984,10 +983,12 @@ void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& l
   content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
       [](base::WeakPtr<content::WebContents> page, bool back) {
         if (!page || !tabs::TabInterface::MaybeGetFromContents(page.get())) { return; }
-        if (back && chrome::CanGoBack(page.get())) {
-          chrome::GoBack(page.get());
-        } else if (!back && chrome::CanGoForward(page.get())) {
-          chrome::GoForward(page.get());
+        // Not chrome::GoBack: without history it can close the tab to return to the one that opened it, past the app.
+        content::NavigationController& history = page->GetController();
+        if (back && history.CanGoBack()) {
+          history.GoBack();
+        } else if (!back && history.CanGoForward()) {
+          history.GoForward();
         }
       }, contents->GetWeakPtr(), delta > 0));
 }
