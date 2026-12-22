@@ -585,6 +585,14 @@ void ArcBrowserWindow::ClearNativeWindow() {
   SetIsActiveBrowser(false);
 }
 
+void ArcBrowserWindow::ConfirmBrowserCloseWithPendingDownloads(
+    int download_count,
+    UnloadController::DownloadCloseType dialog_type,
+    base::OnceCallback<void(bool)> callback) {
+  // Like Arc's engine, close without a question. UnloadController is only ready for the answer after this returns.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(std::move(callback), true));
+}
+
 void ArcBrowserWindow::OnWindowKeyChanged(bool is_key) {
   if (is_key) {
     UpdateActiveBrowser();

@@ -166,7 +166,7 @@ class ArcBrowserWindow : public BrowserWindow,
   void ConfirmBrowserCloseWithPendingDownloads(
       int download_count,
       UnloadController::DownloadCloseType dialog_type,
-      base::OnceCallback<void(bool)> callback) override {}
+      base::OnceCallback<void(bool)> callback) override;
 
   std::unique_ptr<FindBar> CreateFindBar() override;
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost()
