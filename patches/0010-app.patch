@@ -39,6 +39,42 @@ index 928a683007..ac4d58d145 100644
    AttemptExitInternal(true);
  }
  
+diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
+index a6213b7..3db1427 100644
+--- a/chrome/browser/profiles/profile_manager.cc
++++ b/chrome/browser/profiles/profile_manager.cc
+@@ -595,6 +595,31 @@ std::vector<Profile*> ProfileManager::GetLastOpenedProfiles() {
+   CHECK(local_state, base::NotFatalUntil::M162);
+ 
+   std::vector<Profile*> to_return;
++  // ArcMod: at launch the app asks for every profile its sidebar uses, and
++  // stops if one isn't loaded. Its shouldLoadAllProfilesAtStartup makes Arc's
++  // engine load all of them here, not only those open at the last quit.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "arcmod-load-all-profiles")) {
++    // Copy the paths because the storage might change in the calls to
++    // GetProfile.
++    std::vector<base::FilePath> profile_paths;
++    for (const ProfileAttributesEntry* entry :
++         profile_manager->GetProfileAttributesStorage()
++             .GetAllProfilesAttributes()) {
++      profile_paths.push_back(entry->GetPath());
++    }
++    for (const base::FilePath& path : profile_paths) {
++      if (path == GetGuestProfilePath() || path == GetSystemProfilePath()) {
++        continue;
++      }
++      if (Profile* profile = profile_manager->GetProfile(path)) {
++        to_return.push_back(profile);
++      } else {
++        LOG(ERROR) << "Couldn't load the profile at " << path;
++      }
++    }
++    return to_return;
++  }
+   if (local_state->HasPrefPath(prefs::kProfilesLastActive)) {
+     // Make a copy because the list might change in the calls to GetProfile.
+     const base::ListValue profile_list =
 diff --git a/chrome/common/chrome_content_client.cc b/chrome/common/chrome_content_client.cc
 index c845ef3303..ae8b5598c2 100644
 --- a/chrome/common/chrome_content_client.cc

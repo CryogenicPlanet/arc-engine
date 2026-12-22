@@ -183,6 +183,11 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   args.push_back("--arcmod-host-app");
   args.push_back("--no-startup-window");
   args.push_back("--no-first-run");
+  // Otherwise Chromium loads only the profile used last and those with a window at the last quit, and the app stops when
+  // its sidebar uses another one.
+  if (config.shouldLoadAllProfilesAtStartup) {
+    args.push_back("--arcmod-load-all-profiles");
+  }
   // Non-Chrome-branded builds apply testing/variations/fieldtrial_testing_config.json by default,
   // enabling hundreds of unshipped Chrome bot experiments (including PreemptiveSodaDownload, which
   // downloads ~455 MB of SODA speech models on launch and pegs the main thread in component-updater
