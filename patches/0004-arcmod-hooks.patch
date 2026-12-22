@@ -917,7 +917,7 @@ index 9afc7ce950..3d8fe2eaae 100644
        web_contents(), profile, original_profile, save_address_bubble_type,
        !GetPersonalDataManager().address_data_manager().GetProfiles().empty(),
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index f36f7bd328..349bae278c 100644
+index f36f7bd328..786628ad0b 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -4,8 +4,12 @@
@@ -956,7 +956,7 @@ index f36f7bd328..349bae278c 100644
  const extensions::Extension* GetExtensionForOrigin(
      Profile* profile,
      const GURL& security_origin) {
-@@ -409,13 +429,25 @@ void BrowserWebContentsDelegate::RequestPointerLock(
+@@ -409,13 +429,28 @@ void BrowserWebContentsDelegate::RequestPointerLock(
      content::WebContents* web_contents,
      bool user_gesture,
      bool last_unlocked_by_target) {
@@ -973,16 +973,19 @@ index f36f7bd328..349bae278c 100644
  }
  
  void BrowserWebContentsDelegate::LostPointerLock() {
++  const base::WeakPtr<BrowserWebContentsDelegate> weak_this =
++      weak_factory_.GetWeakPtr();
    exclusive_access_manager_->pointer_lock_controller()
        ->ExitExclusiveAccessToPreviousState();
 +  // ArcMod: as in RequestPointerLock().
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++  if (weak_this &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
 +    exclusive_access_manager_->UpdateBubble(base::NullCallback());
 +  }
  }
  
  bool BrowserWebContentsDelegate::AllowKeyboardLockForInnerContents(
-@@ -603,6 +635,51 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+@@ -603,6 +638,51 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
      const content::OpenURLParams& params,
      base::OnceCallback<void(content::NavigationHandle&)>
          navigation_handle_callback) {
@@ -1034,7 +1037,7 @@ index f36f7bd328..349bae278c 100644
    TRACE_EVENT1("navigation", "BrowserWebContentsDelegate::OpenURLFromTab",
                 "source", source);
  #if DCHECK_IS_ON()
-@@ -724,6 +801,59 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -724,6 +804,59 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      const blink::mojom::WindowFeatures& window_features,
      bool user_gesture,
      bool* was_blocked) {
@@ -1094,7 +1097,7 @@ index f36f7bd328..349bae278c 100644
    // Handle a window.open() split tab request. The renderer chooses a tab or
    // popup disposition as the fallback, and the browser decides whether to
    // create the split. The renderer doesn't send the request if the user's
-@@ -817,6 +947,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -817,6 +950,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
  
  void BrowserWebContentsDelegate::ActivateContents(
      content::WebContents* contents) {
@@ -1107,7 +1110,7 @@ index f36f7bd328..349bae278c 100644
    // A WebContents can ask to activate after it's been removed from the
    // TabStripModel. See https://crbug.com/40679349
    int index = browser_->GetTabStripModel()->GetIndexOfWebContents(contents);
-@@ -842,6 +978,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
+@@ -842,6 +981,30 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
  }
  
  void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
@@ -1138,7 +1141,7 @@ index f36f7bd328..349bae278c 100644
    unload_controller_->CloseContents(source);
  }
  
-@@ -942,6 +1102,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
+@@ -942,6 +1105,28 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
      content::WebContents* web_contents,
      bool proceed,
      bool* proceed_to_fire_unload) {
@@ -1167,7 +1170,7 @@ index f36f7bd328..349bae278c 100644
    unload_controller_->BeforeUnloadFired(web_contents, proceed,
                                          proceed_to_fire_unload);
  }
-@@ -1182,6 +1364,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
+@@ -1182,6 +1367,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
  content::JavaScriptDialogManager*
  BrowserWebContentsDelegate::GetJavaScriptDialogManager(
      content::WebContents* source) {

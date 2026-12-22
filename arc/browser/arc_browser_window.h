@@ -327,8 +327,9 @@ class ArcBrowserWindow : public BrowserWindow,
   int fullscreen_attempt_ = 0;
   // Tells the app when a page hides the pointer or gives it back. Arc then shows how to get it back.
   void SyncPointerLock();
-  // The page the app was told has the pointer.
-  base::WeakPtr<content::WebContents> pointer_lock_page_;
+  struct PointerLock;
+  // The page the app was told has the pointer. Null if it was told that no page has it.
+  std::unique_ptr<PointerLock> told_pointer_lock_;
   base::WeakPtrFactory<ArcBrowserWindow> weak_factory_{this};
 };
 

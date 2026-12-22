@@ -159,6 +159,13 @@ struct ArcBrowserWindow::NativeWindowBinding {
   CoreWindowBindingTracker* __strong tracker = nil;
 };
 
+struct ArcBrowserWindow::PointerLock {
+  base::WeakPtr<content::WebContents> page;
+  // The page can close before the app hears that it lost the pointer.
+  __weak ArcWebContents* owner = nil;
+  NSString* __strong origin = nil;
+};
+
 namespace {
 
 bool ShowsPageIn(BrowserWindowInterface* browser, NSWindow* window) {
@@ -851,33 +858,47 @@ void ArcBrowserWindow::OnWindowFullscreenChanged() {
 void ArcBrowserWindow::UpdateExclusiveAccessBubble(
     const ExclusiveAccessBubbleParams& params,
     ExclusiveAccessBubbleHideCallback first_hide_callback) {
-  SyncPointerLock();
+  // Chromium calls this while it closes or switches tabs, and the app must not run in the middle of that. If the page
+  // closes first, this keeps the app's side of it until the app has heard that the pointer is back.
+  ArcWebContents* told = told_pointer_lock_ ? told_pointer_lock_->owner : nil;
+  id told_ui = [told respondsToSelector:@selector(uiDelegate)] ? [told uiDelegate] : nil;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<ArcBrowserWindow> window, ArcWebContents* told, id told_ui) {
+                       if (window) {
+                         window->SyncPointerLock();
+                       }
+                     },
+                     weak_factory_.GetWeakPtr(), told, told_ui));
 }
 void ArcBrowserWindow::SyncPointerLock() {
   auto* manager = browser_ ? ExclusiveAccessManager::From(browser_.get()) : nullptr;
   PointerLockController* controller = manager ? manager->pointer_lock_controller() : nullptr;
-  content::WebContents* now = controller && controller->IsPointerLocked() ? controller->exclusive_access_tab() : nullptr;
-  content::WebContents* before = pointer_lock_page_.get();
-  if (now == before) {
+  content::WebContents* page = controller && controller->IsPointerLocked() ? controller->exclusive_access_tab() : nullptr;
+  if (told_pointer_lock_ ? page && told_pointer_lock_->page.get() == page : !page) {
     return;
   }
-  auto weak_self = weak_factory_.GetWeakPtr();
-  auto tell = [](content::WebContents* page, bool locked) {
-    ArcWebContents* owner = [ArcWebContents wrapperForWebContents:page];
+  std::unique_ptr<PointerLock> now;
+  if (page) {
+    now = std::make_unique<PointerLock>();
+    now->page = page->GetWeakPtr();
+    now->owner = [ArcWebContents wrapperForWebContents:page];
+    now->origin = base::SysUTF8ToNSString(page->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize());
+  }
+  const std::unique_ptr<PointerLock> before = std::exchange(told_pointer_lock_, std::move(now));
+  auto tell = [](ArcWebContents* owner, NSString* origin, bool locked) {
     id<ArcPageFullscreenUI> ui = [owner respondsToSelector:@selector(uiDelegate)] ? [owner uiDelegate] : nil;
     if ([ui respondsToSelector:@selector(webContents:didChangePointerLock:requestingOrigin:)]) {
-      const url::Origin origin = page->GetPrimaryMainFrame()->GetLastCommittedOrigin();
-      [ui webContents:owner
-          didChangePointerLock:locked
-              requestingOrigin:base::SysUTF8ToNSString(origin.Serialize())];
+      [ui webContents:owner didChangePointerLock:locked requestingOrigin:origin];
     }
   };
-  pointer_lock_page_ = now ? now->GetWeakPtr() : nullptr;
+  auto weak_self = weak_factory_.GetWeakPtr();
   if (before) {
-    tell(before, false);
+    tell(before->owner, before->origin, false);
   }
-  if (now && weak_self && pointer_lock_page_.get() == now) {
-    tell(now, true);
+  // The app can close the page or this window from that call.
+  if (weak_self && told_pointer_lock_ && told_pointer_lock_->page) {
+    tell(told_pointer_lock_->owner, told_pointer_lock_->origin, true);
   }
 }
 bool ArcBrowserWindow::IsExclusiveAccessBubbleDisplayed() const { return false; }
