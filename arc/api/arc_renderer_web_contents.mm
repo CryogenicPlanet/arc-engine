@@ -11,6 +11,8 @@
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -18,7 +20,11 @@
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "base/strings/sys_string_conversions.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/window_open_disposition.h"
+#include "url/gurl.h"
 
 @interface ArcWebContents (RendererCountAccessors)
 @property(nonatomic) int blockedResourceCount;
@@ -123,6 +129,27 @@ class RendererBridge : public content::WebContentsObserver,
     wrapper.inputEvent = base::SysUTF8ToNSString(event_json);
   }
 
+  // ArcMod's app side (mods/local/SafariStreaming.m) can play the page in Safari's engine instead. An embed from another
+  // site says nothing about the page around it.
+  void PostProtectedMedia(NSString* name, const std::string& key_system, bool gave_up) {
+    auto* frame = content::RenderFrameHost::FromID(hosts_.current_context());
+    if (!CurrentFrameBelongsHere() ||
+        !net::registry_controlled_domains::SameDomainOrHost(
+            frame->GetLastCommittedOrigin(), web_contents()->GetPrimaryMainFrame()->GetLastCommittedOrigin(),
+            net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES)) {
+      return;
+    }
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:name
+                      object:[ArcWebContents wrapperForWebContents:web_contents()]
+                    userInfo:@{@"keySystem" : base::SysUTF8ToNSString(key_system) ?: @"", @"gaveUp" : @(gave_up)}];
+  }
+  void ProtectedMediaPlayed(const std::string& key_system) override {
+    PostProtectedMedia(@"ArcModProtectedMediaPlayed", key_system, false);
+  }
+  void ProtectedMediaFailed(const std::string& key_system, bool gave_up) override {
+    PostProtectedMedia(@"ArcModProtectedMediaFailed", key_system, gave_up);
+  }
 
  private:
   friend class content::WebContentsUserData<RendererBridge>;
@@ -237,6 +264,28 @@ void SetRendererIgnoreDisablePiPAttribute(content::WebContents* contents, bool e
 }  // namespace arc
 
 @implementation ArcWebContents (RendererStylesheets)
+// ArcMod's own addition: the profile the page belongs to.
+- (ArcBrowserContext*)arcmodBrowserContext {
+  content::WebContents* contents = [self webContents];
+  return contents ? [ArcBrowserContext wrapperForProfile:Profile::FromBrowserContext(contents->GetBrowserContext())] : nil;
+}
+// Differs between two incognito sessions, which can share one ArcBrowserContext.
+- (NSString*)arcmodProfileInstance {
+  content::WebContents* contents = [self webContents];
+  return contents ? base::SysUTF8ToNSString(contents->GetBrowserContext()->UniqueId()) : nil;
+}
+// As if the page had a link to the address that opens in a new tab, so in the same window and profile.
+- (void)arcmodOpenInNewTab:(NSURL*)value {
+  content::WebContents* contents = [self webContents];
+  const GURL url = ArcGURL(value);
+  if (contents && url.SchemeIsHTTPOrHTTPS()) {
+    content::OpenURLParams params(url, content::Referrer(), WindowOpenDisposition::kNewForegroundTab,
+                                  ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
+    // The app is asked where a page's links go (Peek, Little Arc) when they come from the page or its menu.
+    params.started_from_context_menu = true;
+    contents->OpenURL(params, /*navigation_handle_callback=*/{});
+  }
+}
 - (void)insertStylesheet:(NSString*)identifier stylesheet:(NSString*)stylesheet {
   auto* bridge = arc::RendererBridge::For([self webContents]);
   auto* agent = bridge ? bridge->Agent() : nullptr;

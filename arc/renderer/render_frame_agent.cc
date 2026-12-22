@@ -15,6 +15,8 @@
 #include "base/json/json_writer.h"
 #include "base/values.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/supports_user_data.h"
 #include "components/subresource_filter/core/common/memory_mapped_ruleset.h"
 #include "content/public/renderer/render_frame.h"
@@ -56,6 +58,59 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
                                            weak_ptr_factory_.GetWeakPtr()));
     frame->GetAssociatedInterfaceRegistry()->AddInterface<mojom::RenderFrameAgent>(
         base::BindRepeating(&RenderFrameAgent::Bind, base::Unretained(this)));
+    blink::SetArcProtectedMediaCallback(&RenderFrameAgent::OnProtectedMedia);
+  }
+
+  // One refused license is a failure, unless something plays soon after: players ask for several qualities at once, and
+  // some of those may be refused. Once something has played, keys that this screen may not play are such a quality, and
+  // giving up is skipping, but a refusal still counts: a trailer may play where the films don't. Closing a session early also happens when someone leaves a video before it starts, so
+  // that takes three. (SoundCloud only shows up that way: its player hears the refusal itself, closes the session and
+  // tries the next track.)
+  static void OnProtectedMedia(blink::WebLocalFrame* web_frame,
+                               const blink::WebString& key_system,
+                               blink::ArcProtectedMediaEvent event) {
+    auto* frame = content::RenderFrame::FromWebFrame(web_frame);
+    auto* reference = frame ? static_cast<FrameAgentReference*>(frame->GetUserData(&kFrameAgentKey)) : nullptr;
+    if (!reference || !reference->agent) {
+      return;
+    }
+    RenderFrameAgent& agent = *reference->agent;
+    if (!agent.host_) {
+      return;
+    }
+    if (event == blink::ArcProtectedMediaEvent::kUsableKey) {
+      ++agent.media_usable_keys_;
+      if (!agent.media_played_) {
+        agent.media_played_ = true;
+        agent.host_->ProtectedMediaPlayed(key_system.Utf8());
+      }
+      return;
+    }
+    if (agent.media_played_ && event != blink::ArcProtectedMediaEvent::kRefused) {
+      return;
+    }
+    const bool gave_up = event == blink::ArcProtectedMediaEvent::kClosedUnanswered;
+    if (agent.media_failure_pending_ || (gave_up && ++agent.media_unanswered_ < 3)) {
+      return;
+    }
+    agent.media_failure_pending_ = true;
+    // Another quality's license may still be on its way.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&RenderFrameAgent::ReportProtectedMediaFailure, reference->agent, agent.document_number_,
+                       agent.media_usable_keys_, key_system.Utf8(), gave_up),
+        base::Seconds(3));
+  }
+
+  void ReportProtectedMediaFailure(int document_number, int usable_keys, const std::string& key_system, bool gave_up) {
+    if (document_number != document_number_) {
+      return;
+    }
+    if (usable_keys != media_usable_keys_) {
+      media_failure_pending_ = false;  // it plays after all; a later refusal is a new one
+    } else if (host_) {
+      host_->ProtectedMediaFailed(key_system, gave_up);
+    }
   }
 
   void InsertStylesheet(const std::string& identifier,
@@ -182,6 +237,11 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void DidCreateNewDocument() override {
+    media_played_ = false;
+    media_failure_pending_ = false;
+    ++document_number_;
+    media_unanswered_ = 0;
+    media_usable_keys_ = 0;
     stylesheets_.clear();
     installed_ad_block_filter_ = false;
     installed_filter_ruleset_.reset();
@@ -285,6 +345,12 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   scoped_refptr<const subresource_filter::MemoryMappedRuleset> installed_filter_ruleset_;
   bool installed_ad_block_filter_ = false;
   mojo::AssociatedRemote<mojom::RendererHost> host_;
+  // Protected media on the current document (OnProtectedMedia).
+  bool media_played_ = false;
+  bool media_failure_pending_ = false;
+  int document_number_ = 0;
+  int media_unanswered_ = 0;
+  int media_usable_keys_ = 0;
   std::vector<base::ScopedClosureRunner> input_listeners_;
   std::pair<bool, bool> last_focus_{false, false};
   mojo::AssociatedReceiverSet<mojom::RenderFrameAgent> receivers_;
