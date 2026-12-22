@@ -154,7 +154,7 @@ index edcbd6bc38..69214b874a 100644
  // Replaces the state of the currently selected tab with the session
  // history restored from the SessionRestore and TabRestoreService systems.
 diff --git a/components/sessions/core/tab_restore_service_helper.cc b/components/sessions/core/tab_restore_service_helper.cc
-index 8d8dca48de..3148a8c568 100644
+index 67b5e76d81..52480d8b5e 100644
 --- a/components/sessions/core/tab_restore_service_helper.cc
 +++ b/components/sessions/core/tab_restore_service_helper.cc
 @@ -17,6 +17,7 @@
@@ -200,7 +200,7 @@ index 8d8dca48de..3148a8c568 100644
        break;
      }
      case tab_restore::Type::WINDOW: {
-@@ -1098,6 +1116,20 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+@@ -1099,6 +1117,20 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
              window.show_state, window.workspace, window.user_title,
              window.extra_data);
  
@@ -221,7 +221,7 @@ index 8d8dca48de..3148a8c568 100644
          CHECK(!window.tabs.empty());
          const int selected_tab_index =
              window.selected_tab_index >= 0 &&
-@@ -1336,8 +1368,17 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+@@ -1339,8 +1371,17 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
      RemoveEntryById(id);
    }
  
@@ -239,7 +239,7 @@ index 8d8dca48de..3148a8c568 100644
  
    std::vector<LiveTab*> result;
    result.reserve(live_tabs.size());
-@@ -1650,6 +1691,28 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTab(
+@@ -1653,6 +1694,28 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTab(
      sessions::tab_restore::Type session_restore_type,
      LiveTab** live_tab,
      bool is_restoring_group_or_window) {
@@ -268,7 +268,7 @@ index 8d8dca48de..3148a8c568 100644
    LiveTab* restored_tab;
    if (disposition == ui::mojom::WindowOpenDisposition::kCurrentTab && context) {
      restored_tab = context->ReplaceRestoredTab(tab);
-@@ -1688,6 +1751,20 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTab(
+@@ -1691,6 +1754,20 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTab(
            context, SessionWindow::TYPE_NORMAL, std::string(), gfx::Rect(),
            ui::mojom::WindowShowState::kNormal, std::string(), std::string(),
            std::map<std::string, std::string>());
@@ -289,7 +289,7 @@ index 8d8dca48de..3148a8c568 100644
        if (tab.browser_id) {
          UpdateTabBrowserIDs(tab.browser_id, context->GetSessionID());
        }
-@@ -1707,6 +1784,9 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTab(
+@@ -1710,6 +1787,9 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTab(
          is_restoring_group_or_window, session_restore_type);
    }
  

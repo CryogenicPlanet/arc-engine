@@ -82,7 +82,7 @@ index 4ab8a9cf16..8df4b4f10e 100644
  #import <Cocoa/Cocoa.h>
  #include <stdint.h>
  
-@@ -72,6 +74,14 @@
+@@ -72,6 +74,14 @@ BrowserCompositorMac::~BrowserCompositorMac() {
    // Ensure that copy callbacks completed or cancelled during further tear-down
    // do not call back into this.
    weak_factory_.InvalidateWeakPtrs();
@@ -97,7 +97,7 @@ index 4ab8a9cf16..8df4b4f10e 100644
  
    TransitionToState(HasNoCompositor);
    delegated_frame_host_.reset();
-@@ -249,6 +259,12 @@
+@@ -249,6 +259,12 @@ void BrowserCompositorMac::TransitionToState(State new_state) {
      root_layer_->parent()->Remove(root_layer_.get());
    }
    if (state_ == HasOwnCompositor) {
@@ -110,7 +110,7 @@ index 4ab8a9cf16..8df4b4f10e 100644
      recyclable_compositor_->widget()->ResetNSView();
      recyclable_compositor_->compositor()->SetRootLayer(nullptr);
      recyclable_compositor_.reset();
-@@ -283,6 +299,13 @@
+@@ -283,6 +299,13 @@ void BrowserCompositorMac::TransitionToState(State new_state) {
      recyclable_compositor_->compositor()->SetBackgroundColor(background_color_);
      recyclable_compositor_->widget()->SetNSView(
          accelerated_widget_mac_ns_view_);
@@ -138,7 +138,7 @@ index 031d41c19c..83168cd763 100644
  #import <Carbon/Carbon.h>
  
  #include <limits>
-@@ -167,7 +170,19 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+@@ -167,7 +170,19 @@ SkColor RenderWidgetHostViewMac::BrowserCompositorMacGetGutterColor() const {
  void RenderWidgetHostViewMac::OnFrameTokenChanged(
      uint32_t frame_token,
      base::TimeTicks activation_time) {
@@ -158,7 +158,7 @@ index 031d41c19c..83168cd763 100644
  }
  
  void RenderWidgetHostViewMac::DestroyCompositorForShutdown() {
-@@ -631,8 +646,29 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+@@ -631,8 +646,29 @@ void RenderWidgetHostViewMac::WasOccluded() {
      return;
    }
  
@@ -189,7 +189,7 @@ index 031d41c19c..83168cd763 100644
  
    // Headless mode forces focus change propagation inside Focus(), since there
    // is no NSWindow to deliver the normal focus change notifications. As a
-@@ -1221,11 +1257,21 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -1221,11 +1257,21 @@ void RenderWidgetHostViewMac::CopyFromSurfaceImpl(
    }
    // TODO(crbug.com/40743791): Resolve potential differences between display
    // info caches in RenderWidgetHostViewMac and BrowserCompositorMac.
@@ -212,7 +212,7 @@ index 031d41c19c..83168cd763 100644
  
  ui::FilteredGestureProvider*
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 861b89ba9b..b007d94bd6 100644
+index cc09f29d95..d45115026c 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -4,6 +4,8 @@
@@ -269,7 +269,7 @@ index 861b89ba9b..b007d94bd6 100644
  namespace {
  
  // These values are persisted to logs. Entries should not be renumbered and
-@@ -1619,6 +1659,14 @@ WebContentsImpl::~WebContentsImpl() {
+@@ -1645,6 +1685,14 @@ WebContentsImpl::~WebContentsImpl() {
  
    observers_.NotifyObservers(&WebContentsObserver::WebContentsDestroyed);
  
@@ -284,7 +284,7 @@ index 861b89ba9b..b007d94bd6 100644
  #if BUILDFLAG(IS_ANDROID)
    // Destroy the WebContentsAndroid here, so that its observers still can access
    // `this`.
-@@ -3089,6 +3137,21 @@ void WebContentsImpl::NotifyNavigationStateChanged(
+@@ -3114,6 +3162,21 @@ void WebContentsImpl::NotifyNavigationStateChanged(
      media_web_contents_observer_->MaybeUpdateAudibleState();
    }
  
@@ -306,7 +306,7 @@ index 861b89ba9b..b007d94bd6 100644
    if (delegate_) {
      delegate_->NavigationStateChanged(this, changed_flags);
    }
-@@ -10469,9 +10532,21 @@ void WebContentsImpl::RenderViewDeleted(RenderViewHost* rvh) {
+@@ -10535,9 +10598,21 @@ void WebContentsImpl::RenderViewDeleted(RenderViewHost* rvh) {
  void WebContentsImpl::ClearTargetURL() {
    OPTIONAL_TRACE_EVENT0("content", "WebContentsImpl::ClearTargetURL");
    frame_that_set_last_target_url_ = nullptr;
@@ -328,7 +328,7 @@ index 861b89ba9b..b007d94bd6 100644
  }
  
  void WebContentsImpl::Close() {
-@@ -11107,9 +11182,21 @@ void WebContentsImpl::UpdateTargetURL(RenderFrameHostImpl* render_frame_host,
+@@ -11173,9 +11248,21 @@ void WebContentsImpl::UpdateTargetURL(RenderFrameHostImpl* render_frame_host,
    frame_that_set_last_target_url_ =
        url.is_valid() ? render_frame_host : nullptr;
  

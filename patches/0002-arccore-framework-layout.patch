@@ -1,8 +1,8 @@
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index e7bfa73b4d..6256f39348 100644
+index f36d478df1..c6af9590c2 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -490,9 +490,10 @@ if (is_win) {
+@@ -504,9 +504,10 @@ if (is_win) {
      outputs = [ "$root_out_dir/MINIBRANCH" ]
    }
  } else if (is_mac) {
@@ -16,7 +16,7 @@ index e7bfa73b4d..6256f39348 100644
  
    verify_dynamic_libraries = !is_component_build && !is_asan && !is_ubsan_any
    if (host_os == "mac") {
-@@ -877,7 +878,7 @@ if (is_win) {
+@@ -891,7 +892,7 @@ if (is_win) {
            "-Wl,-rpath,@loader_path/../../../../../../../../../..",
          ]
        } else if (_is_aperitif_helper) {
@@ -25,7 +25,7 @@ index e7bfa73b4d..6256f39348 100644
        }
  
        if (enable_stripping) {
-@@ -1341,6 +1342,7 @@ if (is_win) {
+@@ -1355,6 +1356,7 @@ if (is_win) {
  
      deps = [
        ":dependencies",
@@ -128,7 +128,7 @@ diff --git a/chrome/common/chrome_paths_mac.mm b/chrome/common/chrome_paths_mac.
 index 6829c9cb92..fc651ca4c4 100644
 --- a/chrome/common/chrome_paths_mac.mm
 +++ b/chrome/common/chrome_paths_mac.mm
-@@ -160,9 +160,9 @@ bool GetUserVideosDirectory(base::FilePath* result) {
+@@ -160,9 +160,9 @@ base::FilePath GetFrameworkBundlePath() {
      path = path.Append("Frameworks")
                 .Append(kFrameworkName)
                 .Append("Versions")

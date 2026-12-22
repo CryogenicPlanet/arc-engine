@@ -153,7 +153,7 @@ diff --git a/chrome/browser/chrome_browser_application_mac.mm b/chrome/browser/c
 index bf09ca8ff0..5d3d29377c 100644
 --- a/chrome/browser/chrome_browser_application_mac.mm
 +++ b/chrome/browser/chrome_browser_application_mac.mm
-@@ -37,6 +37,12 @@
+@@ -37,6 +37,12 @@ BASE_FEATURE(kForwardCmdKeyUpEventsToWindow, base::FEATURE_ENABLED_BY_DEFAULT);
  namespace chrome_browser_application_mac {
  
  void RegisterBrowserCrApp() {
@@ -181,7 +181,7 @@ diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_b
 index 091cd3a0f3..5c91cf631c 100644
 --- a/chrome/browser/chrome_browser_main_mac.mm
 +++ b/chrome/browser/chrome_browser_main_mac.mm
-@@ -116,7 +116,8 @@
+@@ -116,7 +116,8 @@ void ChromeBrowserMainPartsMac::PreCreateMainMessageLoop() {
    // before anything creating preferences like Local State in order for the
    // relaunched installed application to still consider itself as first-run.
    if (!first_run::IsFirstRunSuppressed(
@@ -191,7 +191,7 @@ index 091cd3a0f3..5c91cf631c 100644
      if (MaybeInstallFromDiskImage()) {
        // The application was installed and the installed copy has been
        // launched.  This process is now obsolete.  Exit.
-@@ -154,6 +155,11 @@
+@@ -154,6 +155,11 @@ int ChromeBrowserMainPartsMac::PreCreateThreads() {
      return ret;
    }
  
@@ -203,7 +203,7 @@ index 091cd3a0f3..5c91cf631c 100644
    // Create the app delegate by requesting the shared AppController.
    CHECK_EQ(nil, NSApp.delegate);
    AppController* app_controller = AppController.sharedController;
-@@ -182,5 +188,8 @@
+@@ -182,5 +188,8 @@ void ChromeBrowserMainPartsMac::PostProfileInit(Profile* profile,
  }
  
  void ChromeBrowserMainPartsMac::DidEndMainMessageLoop() {
@@ -282,7 +282,7 @@ index e3026ddbf5..b8d10bdf07 100644
    // window's native widget. Destroying it mid-gesture would strand the drag, so
    // let TabDragController take ownership of closing this browser once the drag
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 0dabb77645..c16ba745fb 100644
+index bac0151e61..946be8ae5a 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -1198,8 +1198,13 @@ BrowserWindow* BrowserWindow::FindBrowserWindowWithWebContents(

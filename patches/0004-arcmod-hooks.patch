@@ -373,7 +373,7 @@ index f0c512664f..87afc34856 100644
  }
  
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 2437a87460..15cec708ce 100644
+index 1289aceab0..f3e563f11e 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,8 @@
@@ -385,7 +385,7 @@ index 2437a87460..15cec708ce 100644
  #include <algorithm>
  #include <iterator>
  #include <map>
-@@ -3106,6 +3108,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+@@ -3108,6 +3110,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
  void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
      base::CommandLine* command_line,
      int child_process_id) {
@@ -400,7 +400,7 @@ index 2437a87460..15cec708ce 100644
    crash_keys::AppendStringAnnotationsCommandLineSwitch(command_line);
  #if BUILDFLAG(IS_MAC)
    std::unique_ptr<metrics::ClientInfo> client_info =
-@@ -5809,6 +5819,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5811,6 +5821,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -411,7 +411,7 @@ index 2437a87460..15cec708ce 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7730,6 +7744,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7739,6 +7753,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {
@@ -454,7 +454,7 @@ index 998985a64a..7bdd6b187b 100644
    if (!owned_main_web_contents_ || launched_activity_) {
      return;
 diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
-index c3785cf658..f44ec65004 100644
+index d652fd1930..bd8f8240a7 100644
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -4,6 +4,8 @@
@@ -466,7 +466,7 @@ index c3785cf658..f44ec65004 100644
  #include <algorithm>
  #include <memory>
  #include <optional>
-@@ -1610,6 +1612,28 @@ void ChromeDownloadManagerDelegate::NotifyExtensions(
+@@ -1611,6 +1613,28 @@ void ChromeDownloadManagerDelegate::NotifyExtensions(
    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
    CHECK(!download->IsTransient(), base::NotFatalUntil::M161);
  
@@ -1129,7 +1129,7 @@ index 10829d1e59..9e8278d167 100644
  #include <utility>
  
  #include "base/compiler_specific.h"
-@@ -75,6 +77,11 @@
+@@ -75,6 +77,11 @@ RenderViewContextMenuMacCocoa::~RenderViewContextMenuMacCocoa() {
  }
  
  void RenderViewContextMenuMacCocoa::Show() {
@@ -1176,10 +1176,10 @@ index 3236303008..21d7bbdfe2 100644
  
  void ManagePasswordsUIController::OnShowManualFallbackForSaving(
 diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
-index f3becfac76..7791e5389e 100644
+index 7a372a032e..5f2b962b13 100644
 --- a/chrome/browser/ui/views/login_handler_views.cc
 +++ b/chrome/browser/ui/views/login_handler_views.cc
-@@ -9,6 +9,7 @@
+@@ -12,6 +12,7 @@
  #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
  #include "chrome/browser/ui/dialogs/browser_dialogs.h"
  #include "chrome/browser/ui/login/login_handler.h"
@@ -1187,7 +1187,7 @@ index f3becfac76..7791e5389e 100644
  #include "chrome/browser/ui/views/login_view.h"
  #include "components/constrained_window/constrained_window_views.h"
  #include "components/password_manager/core/browser/password_manager.h"
-@@ -231,6 +232,10 @@ std::unique_ptr<LoginHandler> LoginHandler::Create(
+@@ -257,6 +258,10 @@ std::unique_ptr<LoginHandler> LoginHandler::Create(
      const net::AuthChallengeInfo& auth_info,
      content::WebContents* web_contents,
      content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
