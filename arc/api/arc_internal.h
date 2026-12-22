@@ -108,6 +108,12 @@ ARC_EXPORT @interface ArcBrowser : NSObject
 - (void)setDelegate:(id)delegate;
 - (void)setWindow:(NSWindow*)window;
 @property(nonatomic, copy) NSString* windowIdentifier;
+// Puts a copy the app made of |page| next to it.
+- (void)takeCopy:(ArcWebContents*)copy ofPage:(ArcWebContents*)page __attribute__((objc_direct));
+// Adds a page later than the app asked for it.
+- (void)takeLatePage:(ArcWebContents*)page __attribute__((objc_direct));
+// The browser of the window that shows a page, or |intended| if there is none.
++ (ArcBrowser*)browserForWindow:(NSWindow*)window profile:(Profile*)profile intended:(ArcBrowser*)intended __attribute__((objc_direct));
 @end
 
 // ---- Internal events between packages (lead-owned) ---------------------------------------------------
@@ -137,6 +143,8 @@ BOOL ArcSessionsDidInsertWebContents(ArcBrowser* browser, content::WebContents* 
 // profiles. Binding itself needs no initialized Chrome globals or UI task runner.
 namespace arc {
 void InstallExtensionProfileInitializationHook();
+// Makes |browser| answer again for a page in its tab strip, if no browser or another one does. Returns whether it did.
+bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterface* browser);
 // Held while the app itself selects a tab, so that it isn't asked to show the tab it just chose.
 base::AutoReset<bool> AppSelectsTab();
 // Lets the app decide where links open. Only for a browser hosted by the app.
@@ -172,6 +180,16 @@ ARC_EXPORT @interface ArcWebContents : NSObject
 - (content::WebContents*)webContents;
 - (std::unique_ptr<content::WebContents>)takeOwnedWebContents;
 - (BOOL)foregroundForInsertion;
+// The browser the app gave this page to last. A page without one (a preview) is the app's own, and stays without.
+- (void)setIntendedBrowser:(ArcBrowser*)browser __attribute__((objc_direct));
+- (ArcBrowser*)intendedBrowser __attribute__((objc_direct));
+// Whether the app gave the page to a browser that doesn't have it.
+- (BOOL)needsBrowser __attribute__((objc_direct));
+- (BOOL)isOnScreen __attribute__((objc_direct));
+- (void)fitPageToView __attribute__((objc_direct));
+// Gives a page that belongs in a browser but has none back to one.
+- (void)returnToBrowser __attribute__((objc_direct));
+- (void)returnToBrowserSoon __attribute__((objc_direct));
 @end
 
 #endif  // ARC_API_ARC_INTERNAL_H_

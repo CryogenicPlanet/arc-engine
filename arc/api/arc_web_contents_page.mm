@@ -344,6 +344,7 @@ BrowserWindowInterface* BrowserFor(content::WebContents* contents) {
 }
 
 - (BOOL)activateTab:(NSError**)error {
+  [self returnToBrowser];
   content::WebContents* contents = [self webContents];
   BrowserWindowInterface* browser = contents ? BrowserFor(contents) : nullptr;
   const int index = browser ? browser->GetTabStripModel()->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
