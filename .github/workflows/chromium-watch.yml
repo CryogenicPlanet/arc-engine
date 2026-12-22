@@ -1,5 +1,5 @@
 # Arc Engine must be on Google's latest stable Chromium for Mac. Once a day, compare sync-chromium.sh's version with
-# chromiumdash and open an issue when Google has shipped a newer one (a new milestone counts from its stable date).
+# Google's stable build for Mac and open an issue when Google has shipped a newer one.
 name: Chromium watch
 on:
   schedule:
@@ -18,18 +18,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ours="$(sed -n 's/^VER="${1:-\(.*\)}"$/\1/p' sync-chromium.sh)"
+          # Google's version history: the builds Mac stable serves now. Stable is the newest served to at least 10% of
+          # Macs; below that are early rollouts of the next Chrome and holdbacks of the last.
           latest="$(python3 - <<'PY'
-          import json, urllib.request, datetime
-          dash = "https://chromiumdash.appspot.com"
-          get = lambda path: json.load(urllib.request.urlopen(dash + path, timeout=30))
-          releases = get("/fetch_releases?channel=Stable&platform=Mac&num=30")
-          now = datetime.datetime.now(datetime.timezone.utc)
-          def released(m):
-              d = get(f"/fetch_milestone_schedule?mstone={m}")["mstones"][0].get("stable_date")
-              return d is not None and datetime.datetime.fromisoformat(d).replace(tzinfo=datetime.timezone.utc) <= now
-          ok = {m for m in {r["milestone"] for r in releases} if released(m)}
+          import json, urllib.request
+          url = ("https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions/all/releases"
+                 "?filter=endtime=none&pageSize=50")
+          releases = json.load(urllib.request.urlopen(url, timeout=30))["releases"]
           key = lambda v: tuple(int(p) for p in v.split("."))
-          print(max((r["version"] for r in releases if r["milestone"] in ok), key=key))
+          print(max((r["version"] for r in releases if r.get("fraction", 0) >= 0.1), key=key))
           PY
           )"
           echo "ours=$ours latest=$latest"
