@@ -201,7 +201,7 @@ index 4ab8a9cf16..8df4b4f10e 100644
      state_ = HasOwnCompositor;
    }
 diff --git a/content/browser/renderer_host/navigation_controller_impl.cc b/content/browser/renderer_host/navigation_controller_impl.cc
-index c5dd18784f..f296c3a4fd 100644
+index c5dd18784f..e31f3eb1c2 100644
 --- a/content/browser/renderer_host/navigation_controller_impl.cc
 +++ b/content/browser/renderer_host/navigation_controller_impl.cc
 @@ -99,6 +99,7 @@
@@ -212,7 +212,23 @@ index c5dd18784f..f296c3a4fd 100644
  #include "content/public/common/content_client.h"
  #include "content/public/common/content_constants.h"
  #include "content/public/common/content_features.h"
-@@ -449,6 +450,7 @@ blink::mojom::NavigationType GetNavigationType(
+@@ -300,6 +301,15 @@ std::optional<NavigationNotStartedReason> CheckURLForNavigationError(
+     return NavigationNotStartedReason::kInvalidUrl;
+   }
+ 
++  // ArcMod: arc: URLs that the browser asked for are chrome: by now, unless
++  // chrome: can't hold them. The rest are an extension's or a page's, and would
++  // load an error page whose own URL is arc:.
++  if (IsArcHostScheme(dest_url.scheme())) {
++    LOG(WARNING) << "Refusing to load arc: URL: "
++                 << dest_url.possibly_invalid_spec();
++    return NavigationNotStartedReason::kDisallowedScheme;
++  }
++
+   // The renderer will reject IPC messages with URLs longer than
+   // this limit, so don't attempt to navigate with a longer URL.
+   if (dest_url.spec().size() > url::kMaxURLChars) {
+@@ -449,6 +459,7 @@ blink::mojom::NavigationType GetNavigationType(
  // Adjusts the original input URL if needed, to get the URL to actually load and
  // the virtual URL, which may differ.
  void RewriteUrlForNavigation(const GURL& original_url,
@@ -220,7 +236,7 @@ index c5dd18784f..f296c3a4fd 100644
                               BrowserContext* browser_context,
                               GURL* url_to_load,
                               GURL* virtual_url,
-@@ -457,7 +459,12 @@ void RewriteUrlForNavigation(const GURL& original_url,
+@@ -457,7 +468,12 @@ void RewriteUrlForNavigation(const GURL& original_url,
    // remove "view-source:" from the beginning of the URL to get the URL that
    // will actually be loaded. This real URL won't be shown to the user, just
    // used internally.
@@ -234,7 +250,7 @@ index c5dd18784f..f296c3a4fd 100644
    BrowserURLHandlerImpl::GetInstance()->RewriteURLIfNecessary(
        url_to_load, browser_context, reverse_on_redirect);
  }
-@@ -729,8 +736,8 @@ NavigationControllerImpl::CreateNavigationEntry(
+@@ -729,8 +745,8 @@ NavigationControllerImpl::CreateNavigationEntry(
    GURL virtual_url = url;
    bool reverse_on_redirect = false;
    if (rewrite_virtual_urls) {
@@ -245,7 +261,7 @@ index c5dd18784f..f296c3a4fd 100644
    }
    // Let the NTP override the navigation params and pretend that this is a
    // browser-initiated, bookmark-like navigation.
-@@ -1754,7 +1761,9 @@ void NavigationControllerImpl::UpdateVirtualURLToURL(NavigationEntryImpl* entry,
+@@ -1754,7 +1770,9 @@ void NavigationControllerImpl::UpdateVirtualURLToURL(NavigationEntryImpl* entry,
                                                       const GURL& new_url) {
    GURL new_virtual_url(new_url);
    if (BrowserURLHandlerImpl::GetInstance()->ReverseURLRewrite(
@@ -256,7 +272,7 @@ index c5dd18784f..f296c3a4fd 100644
      entry->SetVirtualURL(new_virtual_url);
    }
  }
-@@ -4720,8 +4729,9 @@ NavigationControllerImpl::CreateNavigationRequestFromLoadParams(
+@@ -4720,8 +4738,9 @@ NavigationControllerImpl::CreateNavigationRequestFromLoadParams(
    // that should be shown in the address bar.
    if (node->IsOutermostMainFrame()) {
      bool ignored_reverse_on_redirect = false;

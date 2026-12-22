@@ -1,3 +1,45 @@
+diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+index deae01cae3..3f5459b7ab 100644
+--- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
++++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+@@ -14,6 +14,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/strings/cstring_view.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+@@ -99,6 +100,7 @@
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "content/public/common/arc_host_scheme.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "net/base/url_util.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+@@ -424,7 +426,8 @@ std::string ChromeAutocompleteProviderClient::GetAcceptLanguages() const {
+ std::string
+ ChromeAutocompleteProviderClient::GetEmbedderRepresentationOfAboutScheme()
+     const {
+-  return content::kChromeUIScheme;
++  // ArcMod: the command bar suggests arc://settings, as Arc does.
++  return content::IsArcHostScheme("arc") ? "arc" : content::kChromeUIScheme;
+ }
+ 
+ std::vector<std::u16string> ChromeAutocompleteProviderClient::GetBuiltinURLs() {
+@@ -462,6 +465,11 @@ ChromeAutocompleteProviderClient::GetBuiltinsToProvideAsUserTypes() {
+   builtins_to_provide.push_back(chrome::kChromeUISettingsURL16);
+ #endif
+   builtins_to_provide.push_back(chrome::kChromeUIVersionURL16);
++  if (content::IsArcHostScheme("arc")) {
++    for (std::u16string& url : builtins_to_provide) {
++      base::ReplaceFirstSubstringAfterOffset(&url, 0, u"chrome:", u"arc:");
++    }
++  }
+   return builtins_to_provide;
+ }
+ 
 diff --git a/components/omnibox/browser/autocomplete_match.cc b/components/omnibox/browser/autocomplete_match.cc
 index 5922244bed..d54c806bfb 100644
 --- a/components/omnibox/browser/autocomplete_match.cc
