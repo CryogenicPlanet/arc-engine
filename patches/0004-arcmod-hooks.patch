@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..bd9d4ab480
+index 0000000000..407b07a5fb
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,367 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -257,6 +257,13 @@ index 0000000000..bd9d4ab480
 +using PageHasKeyboardHook = base::RepeatingCallback<bool(content::WebContents*)>;
 +inline PageHasKeyboardHook& GetPageHasKeyboardHook() {
 +  static base::NoDestructor<PageHasKeyboardHook> hook;
++  return *hook;
++}
++
++// Whether someone types in a text field of the tab's window outside its page, such as Arc's command bar.
++using TypingOutsidePageHook = base::RepeatingCallback<bool(content::WebContents*)>;
++inline TypingOutsidePageHook& GetTypingOutsidePageHook() {
++  static base::NoDestructor<TypingOutsidePageHook> hook;
 +  return *hook;
 +}
 +
@@ -1366,6 +1373,31 @@ index f6acba8642..a7dd97a294 100644
    HungRendererDialogView::Hide(web_contents_, render_widget_host);
  }
  
+diff --git a/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc b/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc
+index 7b66e48cbe..012a6e110d 100644
+--- a/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc
++++ b/chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/types/to_address.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+@@ -86,6 +87,12 @@ void BrowserWindowModalDialogDelegate::SetWebContentsBlocked(
+   // If the WebContents is foremost (the active tab in the front-most browser)
+   // and is being unblocked, focus it to make sure that input works again.
+   if (!blocked && contents_is_active && browser_active) {
++    // ArcMod: Arc's command bar can be open over the page. Like Arc's engine,
++    // leave the keyboard with whoever types there.
++    if (const auto& hook = arcmod::GetTypingOutsidePageHook();
++        !hook.is_null() && hook.Run(web_contents)) {
++      return;
++    }
+     web_contents->Focus();
+   }
+ }
 diff --git a/third_party/crashpad/crashpad/client/annotation.cc b/third_party/crashpad/crashpad/client/annotation.cc
 index 59dc15da4a..d421cac588 100644
 --- a/third_party/crashpad/crashpad/client/annotation.cc
