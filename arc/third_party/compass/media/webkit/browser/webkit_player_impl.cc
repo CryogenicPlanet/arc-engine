@@ -219,8 +219,13 @@ void WebKitPlayerImpl::LoadPlaylist(mojo_base::BigBuffer playlist) {
     checked = CheckPlaylist(text, playlist_page_);
   }
   if (!checked) {
-    client_->OnError("a playlist that isn't allowed");
-    ReportPlaylistFailed();
+    // Our own check refused what the site wrote, so its next track would fail
+    // too: the embedder shows the site another way right now.
+    if (on_playlist_) {
+      Fail("a playlist that isn't allowed");
+    } else {
+      client_->OnError("a playlist that isn't allowed");
+    }
     return;
   }
   playlist_url_ = "data:application/vnd.apple.mpegurl;base64," +

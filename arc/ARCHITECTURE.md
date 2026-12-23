@@ -96,7 +96,8 @@ Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: N
 - **Playlists.** Spotify writes an HLS playlist for each track and gives it to a media element. Chromium can't decrypt
   those, so the hidden WKWebView plays them, for https pages only. The browser process first writes the playlist again
   from a copy of its own (`webkit_playlist.h`), and refuses one with anything but media on the hosts where that site keeps
-  its media (`IsPlaylistMedia()`) and FairPlay's own keys. The log names a refused host. What's left: macOS's player
+  its media (`IsPlaylistMedia()`) and FairPlay's own keys. The log names a refused host, and the site moves to the
+  Safari view at once. What's left: macOS's player
   follows redirects, also from https to http and to a private address (tested; Arc's Info.plist has
   `NSAllowsArbitraryLoads`). So one of the site's own media hosts could still send it there. Playlists from the network
   still play in Chromium. The sound of a playlist doesn't go through the page's Web Audio, so Spotify's loudness levelling

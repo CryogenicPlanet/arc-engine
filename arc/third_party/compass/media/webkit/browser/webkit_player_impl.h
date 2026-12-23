@@ -52,7 +52,8 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
                    base::OnceClosure on_disconnect,
                    base::OnceClosure on_failed,
                    // For a playlist, whose errors end one track: called with
-                   // whether it plays or erred, instead of `on_failed`. WebKit
+                   // whether it plays or erred, instead of `on_failed` (which is
+                   // still for one that isn't allowed). WebKit
                    // takes any license, and fails once it needs the key, which
                    // can be some seconds into a track (the start of Spotify's
                    // isn't protected). So it plays once it has for 30 s, or to
