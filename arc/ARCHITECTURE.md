@@ -81,7 +81,7 @@ Never leave a lookup returning null where Chrome dereferences it: that's a crash
 
 ## FairPlay (`arc/third_party/compass/`)
 
-Off unless `--enable-features=ArcFairPlay` is given (ArcMod's switch adds it); macOS 14 or later. The code comes from
+Off unless `--enable-features=ArcFairPlay` is given (ArcMod adds it unless its switch is off); macOS 14 or later. The code comes from
 Compass. ArcMod's app reads the list of sites (`+arcmodFairPlayServices`) and can take services off it
 (`+arcmodSetFairPlayOff:`) when they play another way, but it can't add one. That's for pages that load later: a page
 keeps the identity it loaded with (`IsSafariPage()`), so one that plays isn't cut off. On the sites in `IsSafariSite()`
