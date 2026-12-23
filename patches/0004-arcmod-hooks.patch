@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..7b808463ac
+index 0000000000..51ea421ccc
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,392 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -15,6 +15,7 @@ index 0000000000..7b808463ac
 +#include <cstdint>
 +#include <memory>
 +#include <optional>
++#include <string>
 +
 +#include "base/files/file_path.h"
 +#include "base/functional/callback.h"
@@ -42,6 +43,7 @@ index 0000000000..7b808463ac
 +class RenderWidgetHost;
 +class VideoOverlayWindow;
 +class VideoPictureInPictureWindowController;
++class WeakDocumentPtr;
 +class WebContents;
 +struct ContextMenuParams;
 +}  // namespace content
@@ -52,6 +54,9 @@ index 0000000000..7b808463ac
 +namespace ui {
 +class MenuModel;
 +}  // namespace ui
++namespace url {
++class Origin;
++}  // namespace url
 +namespace download {
 +class DownloadItem;
 +}  // namespace download
@@ -342,6 +347,19 @@ index 0000000000..7b808463ac
 +        auth_required_callback)>;
 +inline LoginHandlerHook& GetLoginHandlerHook() {
 +  static base::NoDestructor<LoginHandlerHook> hook;
++  return *hook;
++}
++
++// The question whether a page may open another app, asked by Arc's app instead of
++// Chrome's dialog. Returns true if the app asks.
++using ExternalProtocolDialogHook = base::RepeatingCallback<bool(
++    content::WebContents* web_contents,
++    const GURL& url,
++    const std::u16string& program_name,
++    const std::optional<url::Origin>& initiating_origin,
++    const content::WeakDocumentPtr& initiator_document)>;
++inline ExternalProtocolDialogHook& GetExternalProtocolDialogHook() {
++  static base::NoDestructor<ExternalProtocolDialogHook> hook;
 +  return *hook;
 +}
 +
@@ -1420,6 +1438,32 @@ index 3236303008..21d7bbdfe2 100644
  }
  
  void ManagePasswordsUIController::OnShowManualFallbackForSaving(
+diff --git a/chrome/browser/ui/views/external_protocol_dialog.cc b/chrome/browser/ui/views/external_protocol_dialog.cc
+index b0d95981d6..e6a982f300 100644
+--- a/chrome/browser/ui/views/external_protocol_dialog.cc
++++ b/chrome/browser/ui/views/external_protocol_dialog.cc
+@@ -9,6 +9,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/types/optional_util.h"
+ #include "build/build_config.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/external_protocol/external_protocol_handler.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_occlusion_observer.h"
+ #include "chrome/browser/picture_in_picture/scoped_picture_in_picture_occlusion_observation.h"
+@@ -108,6 +109,13 @@ void ExternalProtocolHandler::RunExternalProtocolDialog(
+     return;
+   }
+ 
++  // ArcMod: Arc's app asks with its own alert.
++  if (const auto& hook = arcmod::GetExternalProtocolDialogHook();
++      !hook.is_null() && hook.Run(web_contents, url, program_name,
++                                  initiating_origin, initiator_document)) {
++    return;
++  }
++
+   // Windowing system takes ownership.
+   new ExternalProtocolDialog(web_contents, url, program_name, initiating_origin,
+                              std::move(initiator_document));
 diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
 index 7a372a032e..5f2b962b13 100644
 --- a/chrome/browser/ui/views/login_handler_views.cc

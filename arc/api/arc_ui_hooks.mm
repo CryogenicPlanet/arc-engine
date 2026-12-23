@@ -3,7 +3,9 @@
 #include "arc/browser/ui_notifications.h"
 
 #import "arc/api/arc_internal.h"
+#import "arc/browser/ui_values.h"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -21,11 +23,17 @@
 #include "net/base/auth.h"
 #include "chrome/browser/notifications/notification_platform_bridge.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
+#include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/url_formatter/elide_url.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
+#include "url/origin.h"
 
 @interface ArcWebContents (ActivateContentsHook)
 - (id)uiDelegate;
@@ -34,6 +42,11 @@
 @protocol ArcActivateContentsUI <NSObject>
 @optional
 - (void)webContentsActivate:(ArcWebContents*)contents;
+@end
+
+@protocol ArcExternalProtocolUI <NSObject>
+@optional
+- (void)webContents:(ArcWebContents*)contents showExternalProtocolDialog:(ArcExternalProtocolDialog*)dialog;
 @end
 
 namespace {
@@ -46,6 +59,41 @@ bool ActivateContents(content::WebContents* contents) {
     return false;
   }
   [ui webContentsActivate:owner];
+  return true;
+}
+
+// "Open Zoom?" for a link that Chromium handles by itself: in a frame, a form or a redirect. The app asks about the
+// others before they get this far, with the same alert.
+bool AskToOpenApp(content::WebContents* contents, const GURL& url, const std::u16string& program,
+                  const std::optional<url::Origin>& origin, const content::WeakDocumentPtr& document) {
+  ArcWebContents* owner = [ArcWebContents wrapperForWebContents:contents->GetOutermostWebContents()];
+  id<ArcExternalProtocolUI> ui = [owner respondsToSelector:@selector(uiDelegate)] ? [owner uiDelegate] : nil;
+  if (![ui respondsToSelector:@selector(webContents:showExternalProtocolDialog:)]) { return false; }
+  // Only the first answer counts, and none after the page is gone.
+  auto page = std::make_shared<base::WeakPtr<content::WebContents>>(contents->GetWeakPtr());
+  auto refuse = [page] {
+    if (std::exchange(*page, nullptr)) {
+      ExternalProtocolHandler::RecordHandleStateMetrics(false, ExternalProtocolHandler::BLOCK);
+    }
+  };
+  arc::UIExternalProtocolDialogData data;
+  data.program_name = program;
+  if (origin && !origin->opaque()) { data.origin = url_formatter::FormatOriginForSecurityDisplay(*origin); }
+  data.accepted = [page, url, origin, document](bool remember) {
+    auto asked = std::exchange(*page, nullptr);
+    if (!asked) { return; }
+    ExternalProtocolHandler::RecordHandleStateMetrics(remember, ExternalProtocolHandler::DONT_BLOCK);
+    if (remember && origin) {
+      ExternalProtocolHandler::SetBlockState(std::string(url.scheme()), *origin, ExternalProtocolHandler::DONT_BLOCK,
+                                             Profile::FromBrowserContext(asked->GetBrowserContext()));
+    }
+    ExternalProtocolHandler::LaunchUrlWithoutSecurityCheck(url, asked.get(), document);
+  };
+  data.cancelled = refuse;
+  data.closed = refuse;
+  ArcExternalProtocolDialog* dialog = [[ArcExternalProtocolDialog alloc] initWithExternalProtocolDialog:&data];
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE, base::BindOnce(^{ [ui webContents:owner showExternalProtocolDialog:dialog]; }));
   return true;
 }
 
@@ -160,4 +208,5 @@ __attribute__((constructor)) static void InstallArcHostUIHooks() {
   arcmod::GetShowHungRendererHook() = base::BindRepeating(&arc::ShowHungRendererDialog);
   arcmod::GetHideHungRendererHook() = base::BindRepeating(&arc::HideHungRendererDialog);
   arcmod::GetLoginHandlerHook() = base::BindRepeating(&arc::CreateLoginHandler);
+  arcmod::GetExternalProtocolDialogHook() = base::BindRepeating(&AskToOpenApp);
 }
