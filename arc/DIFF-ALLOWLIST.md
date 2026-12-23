@@ -14,3 +14,11 @@ app. Add an entry only with a reason the app can't observe the difference.
 | Volatile values normalized by the comparator: positive session IDs (bijective renumbering per run), epoch/date values, Google favicon CDN shard and cache-age headers, timed media getters (`ArcMediaPosition.currentTime` etc. within the elapsed-time bound) | Values that legitimately change per run or per server response. Normalization must be typed and exact-field (no broad regexes), keep malformed values different, and keep the raw transcripts. |
 
 | `ArcWebContents.inputEvent` node ids (`{"input":{"id":N,…}}`, `{"click":{"id":N}}`) differ in value | N is the target's Blink DOM node id, drawn from one per-renderer-process counter that other renderer features (paint timing, layout shift, inspector, autofill) also draw from, so absolute values depend on which features ran first. The app can only rely on one stable id per element within a page, which holds on both engines. Compare the event kind, value and id equality pattern within a page, not the numbers. |
+
+## Features left out on purpose
+
+These can be seen, unlike the differences above. Each has the reason, and how to undo it.
+
+| Difference | Reason |
+|---|---|
+| Google Meet's helper, the built-in "Google Hangouts" extension (`nkeimhogjdpnpccoofpliimaahmaaome`), is in Arc's engine and not in ours. The build flag is `enable_hangout_services_extension`, off by default outside Google's own builds | Decided on 2026-12-22. It gives pages on `meet.google.com` the processor's model and load, the CPU use of the browser, graphics and tab processes and the tab's memory, and lets them record call logs and send the text logs to Google (allowed by default, except in incognito windows). Known use: the CPU graph in Meet's "Troubleshooting & help". It has no part in screen sharing or tab audio: it has no permission for them in Chromium 159. Not known: whether Meet also uses it to choose video quality. Brave has it off by default and says Meet no longer seems to need it. To bring it back, set the flag in the build arguments |
