@@ -69,6 +69,23 @@ index ebf99a645d..6931b61389 100644
  
    // Always load the urls, even if the pref type isn't URLS. This way the
    // preferences panels can show the user their last choice.
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index 5683a13745..f1e6041f31 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -1331,6 +1331,12 @@ bool ProfileImpl::ShouldClearSessionStorageOnStartup() {
+   // browser process.
+   return false;
+ #else
++  // ArcMod: Arc's app restores its tabs without their session storage, after a
++  // crash too. GetSessionStartupPref() says LAST for its sake, but what's left
++  // on disk is of no use to anyone and would grow with every launch.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    return true;
++  }
+   if (!base::FeatureList::IsEnabled(
+           features::kClearSessionStorageDiskStateOnStartup)) {
+     return false;
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
 index a6213b7..3db1427 100644
 --- a/chrome/browser/profiles/profile_manager.cc
