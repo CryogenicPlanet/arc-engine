@@ -27,6 +27,10 @@ bool OpenNavigationElsewhere(content::NavigationHandle* handle, int64_t arc_disp
 // True for a link to another app from an agent's tab, or from a page opened by one, unless the person has just clicked
 // or pressed a key there (arc_web_contents.mm).
 bool AgentMayNotOpen(content::WebContents* source, const GURL& url);
+
+// The same then goes for `opened`. For a page Chromium doesn't report as opened from `source`, such as a link the app
+// sent elsewhere.
+void MarkOpenedFrom(content::WebContents* source, content::WebContents* opened);
 }  // namespace arc
 
 #endif  // ARC_BROWSER_LINK_OPENING_H_

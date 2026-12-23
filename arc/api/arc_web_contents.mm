@@ -363,6 +363,15 @@ class AgentPage final : public content::WebContentsObserver, public content::Web
     return Blocks(handle->GetWebContents(), handle->GetURL());
   }
 
+  // Only a new page: a link can also end up in a tab the person already had. The person's own click counts in the new
+  // page too, because a meeting link often opens a tab that starts the app.
+  static void MarkOpened(content::WebContents* source, content::WebContents* opened) {
+    AgentPage* page = FromWebContents(source);
+    if (!page || source == opened || !opened->GetController().IsInitialNavigation()) { return; }
+    CreateForWebContents(opened);
+    FromWebContents(opened)->person_acted_ = page->person_acted_;
+  }
+
  private:
   friend content::WebContentsUserData<AgentPage>;
   explicit AgentPage(content::WebContents* contents)
@@ -375,7 +384,7 @@ class AgentPage final : public content::WebContentsObserver, public content::Web
   }
   void DidOpenRequestedURL(content::WebContents* opened, content::RenderFrameHost*, const GURL&,
                            const content::Referrer&, WindowOpenDisposition, ui::PageTransition, bool, bool) override {
-    CreateForWebContents(opened);
+    MarkOpened(web_contents(), opened);
   }
   base::TimeTicks person_acted_;
   WEB_CONTENTS_USER_DATA_KEY_DECL();
@@ -1665,6 +1674,10 @@ void InstallNavigationPolicy() {
 }
 
 bool AgentMayNotOpen(content::WebContents* source, const GURL& url) { return AgentPage::Blocks(source, url); }
+
+void MarkOpenedFrom(content::WebContents* source, content::WebContents* opened) {
+  AgentPage::MarkOpened(source, opened);
+}
 
 bool AppKnowsPage(content::WebContents* contents) {
   auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;

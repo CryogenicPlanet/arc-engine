@@ -129,6 +129,7 @@ class LinkOpener final : public arcmod::LinkOpenHost {
 
   void DidOpenLink(content::WebContents* source, content::WebContents* opened, const GURL& url,
                    const Decision& decision) override {
+    arc::MarkOpenedFrom(source, opened);
     // Chromium moves some pages to another profile, such as settings from an incognito window. The source must not
     // get those.
     if (opened->GetBrowserContext() != source->GetBrowserContext()) {
