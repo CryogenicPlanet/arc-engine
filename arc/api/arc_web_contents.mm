@@ -25,7 +25,9 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/javascript_dialog_manager.h"
+#include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_io_data.h"
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
 #include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/history/history_tab_helper.h"
@@ -45,6 +47,7 @@
 #include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/blocked_content/url_list_manager.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
+#include "components/custom_handlers/protocol_handler_registry.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/permissions/permission_request_manager.h"
@@ -57,6 +60,8 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/zoom/zoom_controller.h"
 #include "components/zoom/zoom_observer.h"
+#include "third_party/blink/public/common/frame/user_activation_state.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -316,6 +321,49 @@ bool NeedsNavigationPolicy(content::NavigationHandle* handle) {
       !ui::PageTransitionCoreTypeIs(handle->GetPageTransition(), ui::PAGE_TRANSITION_FORM_SUBMIT);
 }
 
+// A tab an agent made over the debugging connection, or a page opened from one. It can't open other apps, except
+// right after the person's own click or key press in it.
+class AgentPage final : public content::WebContentsObserver, public content::WebContentsUserData<AgentPage> {
+ public:
+  static bool Blocks(content::NavigationHandle* handle) {
+    content::WebContents* contents = handle->GetWebContents();
+    const GURL& url = handle->GetURL();
+    if (ProfileIOData::IsHandledURL(url)) { return false; }
+    // A site can handle mailto: and the like too, which opens no app.
+    if (auto* sites = ProtocolHandlerRegistryFactory::GetForBrowserContext(contents->GetBrowserContext());
+        sites && sites->IsHandledProtocol(url.scheme())) {
+      return false;
+    }
+    // A new page's first address is the opener's doing, and can come before DidOpenRequestedURL.
+    AgentPage* page = nullptr;
+    if (const auto& token = handle->GetInitiatorFrameToken()) {
+      auto* source = content::WebContents::FromRenderFrameHost(content::RenderFrameHost::FromFrameToken(
+          content::GlobalRenderFrameHostToken(handle->GetInitiatorProcessId(), *token)));
+      page = source ? FromWebContents(source) : nullptr;
+    }
+    if (!page) { page = FromWebContents(contents); }
+    return page && base::TimeTicks::Now() - page->person_acted_ > blink::kActivationLifespan;
+  }
+
+ private:
+  friend content::WebContentsUserData<AgentPage>;
+  explicit AgentPage(content::WebContents* contents)
+      : content::WebContentsObserver(contents), content::WebContentsUserData<AgentPage>(*contents) {}
+  void DidGetUserInteraction(const blink::WebInputEvent& event) override {
+    if (event.GetType() != blink::WebInputEvent::Type::kGestureScrollBegin &&
+        !(event.GetModifiers() & blink::WebInputEvent::kFromDebugger)) {
+      person_acted_ = base::TimeTicks::Now();
+    }
+  }
+  void DidOpenRequestedURL(content::WebContents* opened, content::RenderFrameHost*, const GURL&,
+                           const content::Referrer&, WindowOpenDisposition, ui::PageTransition, bool, bool) override {
+    CreateForWebContents(opened);
+  }
+  base::TimeTicks person_acted_;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+WEB_CONTENTS_USER_DATA_KEY_IMPL(AgentPage);
+
 class CoreNavigationPolicyThrottle final : public content::NavigationThrottle {
  public:
   explicit CoreNavigationPolicyThrottle(content::NavigationThrottleRegistry& registry)
@@ -323,6 +371,7 @@ class CoreNavigationPolicyThrottle final : public content::NavigationThrottle {
   const char* GetNameForLogging() override { return "ArcNavigationPolicy"; }
   ThrottleCheckResult WillStartRequest() override {
     auto* handle = navigation_handle();
+    if (AgentPage::Blocks(handle)) { return CANCEL_AND_IGNORE; }
     if (!NeedsNavigationPolicy(handle)) {
       return PROCEED;
     }
@@ -339,6 +388,9 @@ class CoreNavigationPolicyThrottle final : public content::NavigationThrottle {
     if (policy == 1) { return PROCEED; }
     return arc::OpenNavigationElsewhere(handle, policy) ? CANCEL_AND_IGNORE : PROCEED;
   }
+  ThrottleCheckResult WillRedirectRequest() override {
+    return AgentPage::Blocks(navigation_handle()) ? CANCEL_AND_IGNORE : PROCEED;
+  }
 };
 
 void ForwardNavigationState(content::WebContents*, content::InvalidateTypes);
@@ -351,6 +403,8 @@ void InstallNavigationPolicyHook() {
       [](content::NavigationThrottleRegistry& registry) {
         registry.AddThrottle(std::make_unique<CoreNavigationPolicyThrottle>(registry));
       });
+  arcmod::GetAgentTabCreatedHook() =
+      base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
 }
 
 class ArcContentsObserver : public content::WebContentsObserver,
