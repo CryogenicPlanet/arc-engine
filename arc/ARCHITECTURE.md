@@ -123,6 +123,8 @@ keeps the identity it loaded with (`IsSafariPage()`), so one that plays isn't cu
   its own Safari view instead. A player that closes three sessions without answering them may be skipping, so then
   ArcMod asks (`gaveUp`). It also asks when no license comes for 10 seconds, or when three playlists fail and none
   played for 30 seconds in between: WebKit accepts any license, and only fails where a track's protected part starts.
+  There it asks for the key again and waits. If the site's player doesn't answer and nothing plays for 5 seconds, the
+  hidden page reports the track as failed.
   When Chromium's GPU process dies, the page may need a reload to show the picture again.
 
 License messages and keys are never logged. For tests, `ArcFairPlay:test_site/127.0.0.1` adds one more host.

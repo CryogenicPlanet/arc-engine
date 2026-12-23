@@ -55,7 +55,7 @@ function newMediaSource() {
 // (cdm.create with "skd").
 let playlist = false;
 const legacyKeys = new Map();  // CDM id -> WebKitMediaKeys
-// our session id -> {session, cdm, request, keyId, generation}
+// our session id -> {session, cdm, request, keyId, generation, licensed}
 const legacySessions = new Map();
 // For a playlist that is loaded once more: the generation that its sessions are
 // from.
@@ -76,11 +76,46 @@ function dropPlaylist() {
   }
   playlist = false;
 }
+let requests = 0;  // the page's createSession() calls for playlists
 video.addEventListener('webkitneedkey', (e) => {
-  if (playlist && e.initData && !renewLegacySession(new Uint8Array(e.initData))) {
-    post({op: 'encrypted', data: base64.encode(e.initData)});
+  if (!playlist || !e.initData) {
+    return;
+  }
+  const initData = new Uint8Array(e.initData);
+  if (renewLegacySession(initData)) {
+    return;
+  }
+  post({op: 'encrypted', data: base64.encode(initData)});
+  // WebKit takes any license, says that the key was added, and asks for the
+  // same key once more if that license was no good. Then it waits without an
+  // error. Spotify's player only listens for a track's first request, so
+  // nobody would ever hear that the track can't go on.
+  if ([...legacySessions.values()].some((session) => session.licensed &&
+          session.generation === generation && isRequestFor(session, initData))) {
+    failIfStuck();
   }
 });
+// The page may still answer, and what isn't protected or has loaded already
+// plays on. So only after five seconds in a row with nothing to play.
+function failIfStuck() {
+  const of = generation;
+  const before = requests;
+  let seconds = 0;
+  const timer = setInterval(() => {
+    if (!playlist || of !== generation || requests !== before) {
+      clearInterval(timer);
+      return;
+    }
+    seconds = video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
+        !video.ended ? seconds + 1 : 0;
+    if (seconds === 5) {
+      clearInterval(timer);
+      fail('the license has no key for this playlist', of);
+    }
+  }, 1000);
+}
+const isRequestFor = (session, initData) =>
+    initData.every((byte, i) => session.request.initData[i] === byte);
 
 // What safari_page.js packs: "cpsk", then [u32 BE length][string] for the key
 // system and for createSession()'s type, then createSession()'s data.
@@ -107,6 +142,7 @@ function createLegacySession(m) {
   const id = `fps-${nextSession++}`;
   // These sessions name no keys: one per session, for Chromium's statuses.
   const keyId = base64.encode(new Uint8Array(16).fill(nextSession & 0xff));
+  requests++;
   openLegacySession(id, {cdm: m.cdm, request, keyId});
   return {session: id};
 }
@@ -119,8 +155,7 @@ function renewLegacySession(initData) {
     return false;
   }
   for (const [id, of] of legacySessions) {
-    if (of.generation === loadedBefore &&
-        initData.every((byte, i) => of.request.initData[i] === byte)) {
+    if (of.generation === loadedBefore && isRequestFor(of, initData)) {
       try {
         // WebKit never answers a second request for a key that its MediaKeys
         // already asked for. All keys of the playlist share the new ones.
@@ -152,7 +187,8 @@ function openLegacySession(id, {cdm, request, keyId}) {
   if (!session) {
     throw new Error('createSession() made no session');
   }
-  legacySessions.set(id, {session, cdm, request, keyId, generation});
+  const entry = {session, cdm, request, keyId, generation, licensed: false};
+  legacySessions.set(id, entry);
   // Not from the one before a renewal.
   const tell = (message) => {
     if (legacySessions.get(id)?.session === session) {
@@ -162,9 +198,10 @@ function openLegacySession(id, {cdm, request, keyId}) {
   session.addEventListener('webkitkeymessage', (e) => tell({
     op: 'cdm.message', type: 'license-request', data: base64.encode(e.message),
   }));
-  session.addEventListener('webkitkeyadded', () => tell({
-    op: 'cdm.keys', keys: [[keyId, 'usable']],
-  }));
+  session.addEventListener('webkitkeyadded', () => {
+    entry.licensed = true;
+    tell({op: 'cdm.keys', keys: [[keyId, 'usable']]});
+  });
   session.addEventListener('webkitkeyerror', () => tell({
     op: 'cdm.keys', keys: [[keyId, 'internal-error']],
   }));
