@@ -1,0 +1,398 @@
+<!doctype html>
+<!-- Copyright 2026 The Compass Authors
+     Use of this source code is governed by a BSD-style license that can be
+     found in the LICENSE file. -->
+<!-- The page in a WebKit player's WKWebView:
+     one video element playing a MediaSource that mirrors the page's in
+     Chromium. The browser sends operations with relay(); appended bytes are fetched
+     from this page's own scheme by chunk number. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  /* The GPU process scales this view to the video hole's rect, which
+     Chromium already computed with the element's object-fit. */
+  video { display: block; width: 100vw; height: 100vh; object-fit: fill; }
+</style>
+<video id="video" playsinline></video>
+<script>
+'use strict';
+const video = document.getElementById('video');
+// Which player the page plays for: each 'reset' starts the next one's, and what
+// is left of the one before it no longer counts.
+let generation = 0;
+const post = (message) => window.webkit.messageHandlers.player.postMessage(
+    {generation, ...message});
+const fail = (message, of = generation) => {
+  if (of === generation) {
+    post({op: 'error', message: String(message)});
+  }
+};
+
+let mediaSource, opened;
+let buffers;  // SourceBuffer id -> SourceBuffer
+// A new MediaSource on the video element: at load, and for each player of a
+// CDM's page ('reset' after the last one went).
+const current = () => ({mediaSource, buffers});
+function newMediaSource() {
+  buffers = new Map();
+  mediaSource = new MediaSource();
+  const url = URL.createObjectURL(mediaSource);
+  opened = new Promise((resolve) => {
+    mediaSource.addEventListener('sourceopen', () => {
+      URL.revokeObjectURL(url);
+      resolve();
+    }, {once: true});
+  });
+  video.src = url;
+}
+
+newMediaSource();
+// For the browser's log: EME needs a secure context.
+post({op: 'log', secure: window.isSecureContext});
+
+const idle = (buffer) => buffer.updating ?
+    new Promise((resolve) => buffer.addEventListener('updateend', resolve, {once: true})) :
+    Promise.resolve();
+const allIdle = (buffers) => Promise.all([...buffers.values()].map(idle));
+// Infinity and NaN come as strings (they don't cross the bridge as numbers).
+const time = (seconds) => typeof seconds === 'string' ? Number(seconds) : seconds;
+const near = (a, b) => Math.abs(a - b) < 1e-6 || a === b;
+
+async function fetchChunk(chunk) {
+  const response = await fetch(`chunk/${chunk}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+// The page's operations, one at a time and in order.
+async function run(m, of) {
+  if (of !== generation) {
+    return;
+  }
+  // This player's, whatever comes while it waits.
+  const {mediaSource, buffers} = current();
+  await opened;
+  const buffer = buffers.get(m.id);
+  switch (m.op) {
+    case 'add': {
+      const type = m.codecs ? `${m.type}; codecs="${m.codecs}"` : m.type;
+      buffers.set(m.id, mediaSource.addSourceBuffer(type));
+      break;
+    }
+    case 'removeBuffer':
+      if (buffer) {
+        await idle(buffer);
+        mediaSource.removeSourceBuffer(buffer);
+        buffers.delete(m.id);
+      }
+      break;
+    case 'append': {
+      const data = await fetchChunk(m.chunk);
+      await idle(buffer);
+      // Set what the page had in force only where it differs: in sequence
+      // mode, setting timestampOffset also sets the group start timestamp.
+      if (!near(buffer.timestampOffset, m.offset)) {
+        buffer.timestampOffset = m.offset;
+      }
+      if (!near(buffer.appendWindowEnd, time(m.windowEnd)) ||
+          !near(buffer.appendWindowStart, m.windowStart)) {
+        if (m.windowStart >= buffer.appendWindowEnd) {
+          buffer.appendWindowEnd = time(m.windowEnd);
+          buffer.appendWindowStart = m.windowStart;
+        } else {
+          buffer.appendWindowStart = m.windowStart;
+          buffer.appendWindowEnd = time(m.windowEnd);
+        }
+      }
+      buffer.appendBuffer(data);
+      await idle(buffer);
+      break;
+    }
+    case 'abort':
+      buffer.abort();
+      break;
+    case 'remove':
+      await idle(buffer);
+      if (m.start < Math.min(time(m.end), mediaSource.duration || Infinity)) {
+        buffer.remove(m.start, time(m.end));
+        await idle(buffer);
+      }
+      break;
+    case 'changeType':
+      await idle(buffer);
+      buffer.changeType(m.codecs ? `${m.type}; codecs="${m.codecs}"` : m.type);
+      break;
+    case 'mode':
+      await idle(buffer);
+      buffer.mode = m.sequence ? 'sequence' : 'segments';
+      break;
+    case 'groupStart':
+      await idle(buffer);
+      buffer.timestampOffset = m.time;
+      break;
+    case 'duration':
+      await allIdle(buffers);
+      if (mediaSource.readyState === 'open' && !Number.isNaN(time(m.duration))) {
+        mediaSource.duration = time(m.duration);
+      }
+      break;
+    case 'endOfStream':
+      await allIdle(buffers);
+      if (mediaSource.readyState === 'open') {
+        mediaSource.endOfStream(m.error ? 'decode' : undefined);
+      }
+      break;
+  }
+}
+
+// The CDMs: the
+// document's MediaKeys, by CDM id ('cdm' in each request); the player's video
+// element uses the one 'cdm.attach' names, as the page's element does in
+// Chromium. Requests answer with 'cdm.reply', events name their CDM.
+const base64 = {
+  decode: (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)),
+  encode: (data) => {
+    const bytes = new Uint8Array(data);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(s);
+  },
+};
+const mediaKeysByCdm = new Map();  // CDM id -> MediaKeys
+// Our own session ids: WebKit's FairPlay sessions can have an empty
+// sessionId, which would make every session the same one for Chromium.
+const sessions = new Map();  // our session id -> MediaKeySession
+let nextSession = 1;
+let cdmQueue = Promise.resolve();
+
+async function cdm(m) {
+  switch (m.op) {
+    case 'cdm.attach':
+      // The player's CDM, or none.
+      await video.setMediaKeys(mediaKeysByCdm.get(m.cdm) || null);
+      return {};
+    case 'cdm.drop':
+      // The CDM went; its sessions went with it.
+      if (video.mediaKeys && video.mediaKeys === mediaKeysByCdm.get(m.cdm)) {
+        await video.setMediaKeys(null).catch(() => {});
+      }
+      mediaKeysByCdm.delete(m.cdm);
+      return {};
+    case 'cdm.init': {
+      // What a FairPlay MSE player asks for; WebKit settles the rest.
+      const access = await navigator.requestMediaKeySystemAccess(m.keySystem, [{
+        initDataTypes: ['cenc', 'sinf'],
+        videoCapabilities: [
+          {contentType: 'video/mp4; codecs="avc1.640028"'},
+        ],
+        audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}],
+        sessionTypes: ['temporary'],
+      }]);
+      mediaKeysByCdm.set(m.cdm, await access.createMediaKeys());
+      return {};
+    }
+    case 'cdm.cert':
+      await mediaKeysByCdm.get(m.cdm).setServerCertificate(
+          base64.decode(m.data));
+      return {};
+    case 'cdm.create': {
+      const id = `fps-${nextSession++}`;
+      const cdmId = m.cdm;
+      const session = mediaKeysByCdm.get(cdmId).createSession('temporary');
+      sessions.set(id, session);
+      session.addEventListener('message', (e) => post({
+        op: 'cdm.message', cdm: cdmId, session: id, type: e.messageType,
+        data: base64.encode(e.message),
+      }));
+      session.addEventListener('keystatuseschange', () => {
+        const keys = [];
+        session.keyStatuses.forEach((status, keyId) => {
+          keys.push([base64.encode(keyId), status]);
+        });
+        post({op: 'cdm.keys', cdm: cdmId, session: id, keys});
+        if (Number.isFinite(session.expiration)) {
+          post({op: 'cdm.expiration', cdm: cdmId, session: id,
+                time: session.expiration});
+        }
+      });
+      session.closed.then(() => {
+        sessions.delete(id);
+        post({op: 'cdm.closed', cdm: cdmId, session: id});
+      });
+      try {
+        await session.generateRequest(m.initDataType, base64.decode(m.data));
+      } catch (e) {
+        sessions.delete(id);
+        throw e;
+      }
+      return {session: id};
+    }
+    case 'cdm.update':
+      await sessions.get(m.session).update(base64.decode(m.data));
+      return {};
+    case 'cdm.close':
+      if (sessions.has(m.session)) {
+        await sessions.get(m.session).close();
+      }
+      return {};
+    case 'cdm.remove': {
+      const session = sessions.get(m.session);
+      try {
+        await session.remove();
+      } catch (e) {
+        // WebKit's FairPlay doesn't remove temporary sessions; Chromium's
+        // CDMs do, and players (Apple TV+'s, starting over after a seek)
+        // stop when it fails. The keys go when the session closes.
+        if (!e || e.name !== 'NotSupportedError') {
+          throw e;
+        }
+      }
+      return {};
+    }
+  }
+  throw new TypeError(`unknown ${m.op}`);
+}
+
+// What sessions do starts in order, but doesn't wait for the one before: WebKit
+// never answers a second request for a key that its MediaKeys already asked for.
+const sessionOps = ['cdm.create', 'cdm.update', 'cdm.close', 'cdm.remove'];
+let queue = Promise.resolve();
+window.relay = (m) => {
+  if (m.op.startsWith('cdm.')) {
+    // In order among themselves, and apart from the media queue: keys
+    // usually come before any media.
+    const of = generation;
+    cdmQueue = cdmQueue.then(() => {
+      const done = cdm(m).then((result) => {
+        if (m.seq !== undefined) {
+          post({op: 'cdm.reply', cdm: m.cdm, seq: m.seq, ok: true, ...result});
+        }
+      }, (e) => {
+        if (m.seq !== undefined) {
+          post({op: 'cdm.reply', cdm: m.cdm, seq: m.seq, ok: false,
+                name: e && e.name || 'Error', error: String(e)});
+        } else {
+          fail(`${m.op}: ${e}`, of);
+        }
+      });
+      return sessionOps.includes(m.op) ? undefined : done;
+    });
+    return;
+  }
+  if (m.op === 'reset') {
+    // At once: the next player's seek doesn't wait for the queue either.
+    generation = m.generation;
+    queue = Promise.resolve();
+    pendingSeeks.length = 0;
+    seekAfterMetadata = null;
+    video.pause();
+    newMediaSource();
+    return;
+  }
+  const of = generation;
+  // Playback isn't queued: a seek waits for data the queue brings.
+  switch (m.op) {
+    case 'rate':
+      if (m.rate === 0) {
+        video.pause();
+      } else {
+        video.playbackRate = m.rate;
+        // A pause that comes first isn't a failure.
+        video.play().catch((e) => {
+          if (e.name !== 'AbortError') {
+            fail(e, of);
+          }
+        });
+      }
+      return;
+    case 'seek':
+      pendingSeeks.push(m.seq);
+      if (video.readyState === HTMLMediaElement.HAVE_NOTHING) {
+        // Before metadata, setting currentTime only sets where playback
+        // starts and never fires 'seeked': seek once there is metadata.
+        seekAfterMetadata = m.time;
+      } else {
+        seekTo(m.time);
+      }
+      return;
+    case 'volume':
+      video.volume = m.volume;
+      return;
+    case 'muted':
+      // The tab's mute (the element's own is its volume).
+      video.muted = m.muted;
+      return;
+  }
+  queue = queue.then(() => run(m, of)).catch((e) => fail(`${m.op}: ${e}`, of));
+};
+
+// Seeks finish in order; each 'seeked' answers the oldest.
+const pendingSeeks = [];
+let seekAfterMetadata = null;
+// Chromium already decided where to seek. With no duration (Netflix sets
+// none; fragmented MP4 init segments give +Infinity), WebKit's seekable is
+// only what's buffered, and a seek past it is clamped back to its edge,
+// where nothing is coming: let WebKit seek anywhere, as Chromium did.
+function seekTo(time) {
+  if (mediaSource && mediaSource.readyState === 'open' &&
+      !Number.isFinite(mediaSource.duration) &&
+      typeof mediaSource.setLiveSeekableRange === 'function') {
+    try {
+      mediaSource.setLiveSeekableRange(0, Math.max(time, 1e9));
+    } catch (e) {}
+  }
+  video.currentTime = time;
+  const seekable = [];
+  for (let i = 0; i < video.seekable.length; i++) {
+    seekable.push([video.seekable.start(i), video.seekable.end(i)]);
+  }
+  post({op: 'log', seek: time, landed: video.currentTime,
+        duration: String(mediaSource && mediaSource.duration), seekable});
+}
+video.addEventListener('loadedmetadata', () => {
+  if (seekAfterMetadata !== null) {
+    seekTo(seekAfterMetadata);
+    seekAfterMetadata = null;
+  }
+});
+video.addEventListener('seeked', () => {
+  if (!video.seeking) {
+    // A seek that superseded others answers them all.
+    while (pendingSeeks.length) {
+      post({op: 'seeked', seq: pendingSeeks.shift()});
+    }
+  }
+  sendState();
+});
+
+function sendState() {
+  const quality = video.getVideoPlaybackQuality();
+  const playing = !video.paused && !video.seeking && !video.ended &&
+      video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+  post({
+    op: 'state',
+    time: video.currentTime,
+    rate: playing ? video.playbackRate : 0,
+    haveEnough: video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
+    width: video.videoWidth,
+    height: video.videoHeight,
+    totalFrames: quality.totalVideoFrames,
+    droppedFrames: quality.droppedVideoFrames,
+    // Sound coming out, but for the tab's mute: the tab shows it.
+    audible: playing && video.volume > 0 && video.audioTracks.length > 0,
+  });
+}
+for (const name of ['addtrack', 'removetrack', 'change']) {
+  video.audioTracks.addEventListener(name, sendState);
+}
+for (const name of ['playing', 'pause', 'waiting', 'canplay', 'resize', 'loadedmetadata', 'durationchange']) {
+  video.addEventListener(name, sendState);
+}
+video.addEventListener('ended', () => post({op: 'ended'}));
+video.addEventListener('error', () => {
+  fail(video.error ? `${video.error.code} ${video.error.message}` : 'media error');
+});
+setInterval(sendState, 250);
+</script>

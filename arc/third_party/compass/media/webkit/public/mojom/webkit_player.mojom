@@ -1,0 +1,108 @@
+// Copyright 2026 The Compass Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// The WebKit player on macOS:
+//
+//   renderer (WebKitMseRelay, WebKitRenderer)
+//     --WebKitPlayerFactory/WebKitPlayer--> browser (WebKitPlayerHost:
+//        a hidden WKWebView playing the page's MSE stream)
+//
+// The renderer's ChunkDemuxer still parses everything; the player gets the
+// same bytes and operations, in the same order, and plays them.
+module compass.mojom;
+
+import "media/mojo/mojom/content_decryption_module.mojom";
+import "mojo/public/mojom/base/big_buffer.mojom";
+import "mojo/public/mojom/base/time.mojom";
+import "mojo/public/mojom/base/unguessable_token.mojom";
+import "ui/gfx/geometry/mojom/geometry.mojom";
+
+// The WebKit media element's state, sent on every change and periodically
+// while it plays.
+struct WebKitPlayerState {
+  mojo_base.mojom.TimeDelta media_time;
+  // How fast `media_time` advances: 0 while paused, seeking or stalled.
+  double rate;
+  // readyState >= HAVE_FUTURE_DATA.
+  bool have_enough;
+  gfx.mojom.Size natural_size;
+  // getVideoPlaybackQuality()'s counts, since the player's MediaSource was
+  // made: the frames WebKit decoded are Compass's decoded frames, which
+  // players check playback by.
+  uint32 total_video_frames;
+  uint32 dropped_video_frames;
+};
+
+// One player: a MediaSource and its video element in a WKWebView. MSE
+// operations mirror the page's on its SourceBuffers, which `id` names (as
+// ChunkDemuxer's ids do). Times are in the page's media timeline.
+interface WebKitPlayer {
+  AddSourceBuffer(string id, string content_type, string codecs);
+  RemoveSourceBuffer(string id);
+
+  // The bytes of one appendBuffer(), with the append window and timestamp
+  // offset in force when the page appended them. An infinite
+  // `append_window_end` is TimeDelta::Max().
+  Append(string id,
+         mojo_base.mojom.BigBuffer data,
+         mojo_base.mojom.TimeDelta append_window_start,
+         mojo_base.mojom.TimeDelta append_window_end,
+         mojo_base.mojom.TimeDelta timestamp_offset);
+
+  // abort().
+  ResetParserState(string id);
+
+  // remove(), or what Chromium evicted.
+  Remove(string id,
+         mojo_base.mojom.TimeDelta start,
+         mojo_base.mojom.TimeDelta end);
+
+  ChangeType(string id, string content_type, string codecs);
+  SetSequenceMode(string id, bool sequence_mode);
+  // The timestampOffset set while in sequence mode.
+  SetGroupStartTimestamp(string id, mojo_base.mojom.TimeDelta timestamp);
+
+  // Infinity and NaN are allowed, as for MediaSource.duration.
+  SetDuration(double duration);
+  MarkEndOfStream(bool error);
+  UnmarkEndOfStream();
+
+  // Playback, driven by Chromium's pipeline (WebKitRenderer).
+  SetRate(double rate);
+  // Replies once the element finished seeking.
+  Seek(mojo_base.mojom.TimeDelta time) => ();
+  SetVolume(float volume);
+
+  // The element's MediaKeys changed to those of FairPlay CDM `cdm_id` (one
+  // this document made): the player's video uses them from now on, as an
+  // element does in Safari.
+  SetCdm(mojo_base.mojom.UnguessableToken cdm_id);
+};
+
+interface WebKitPlayerClient {
+  OnStateChange(WebKitPlayerState state);
+  OnEnded();
+  OnError(string message);
+};
+
+// Exposed by the browser to renderer frames.
+interface WebKitPlayerFactory {
+  // `overlay_plane_id` names the video-hole overlay the renderer paints;
+  // null if no player could be made. The player plays in the WKWebView of
+  // `cdm_id` (a CDM this document made with CreateCdm()), with its MediaKeys.
+  CreatePlayer(pending_receiver<WebKitPlayer> player,
+               pending_remote<WebKitPlayerClient> client,
+               mojo_base.mojom.UnguessableToken? cdm_id)
+      => (mojo_base.mojom.UnguessableToken? overlay_plane_id);
+
+  // Whether this document's protected video plays in the WebKit player
+  // (FairPlay is on and its top-level site is one of the WebKit player's):
+  // then com.apple.fps is offered and Widevine isn't.
+  IsWebKitPlayerSite() => (bool webkit_player_site);
+
+  // A FairPlay (com.apple.fps) CDM: MediaKeys in a WKWebView of its own,
+  // where its player will play. Null if there's none to make.
+  CreateCdm() => (pending_remote<media.mojom.ContentDecryptionModule>? cdm,
+                  media.mojom.CdmContext? cdm_context);
+};

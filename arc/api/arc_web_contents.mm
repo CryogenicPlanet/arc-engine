@@ -55,6 +55,9 @@
 #include "components/permissions/permission_request_manager.h"
 #include "arc/common/ad_block_browser.h"
 #import <Carbon/Carbon.h>
+#include "arc/third_party/compass/media/webkit/browser/present_as_user_agent.h"
+#include "arc/third_party/compass/media/webkit/browser/webkit_player_factory_impl.h"
+#include "arc/third_party/compass/media/webkit/common/webkit_player_features.h"
 #import <objc/message.h>
 #include "content/public/browser/render_frame_host.h"
 #include "ui/gfx/geometry/rect.h"
@@ -418,9 +421,18 @@ void InstallNavigationPolicyHook() {
   arcmod::GetNavigationThrottleHook() = base::BindRepeating(
       [](content::NavigationThrottleRegistry& registry) {
         registry.AddThrottle(std::make_unique<CoreNavigationPolicyThrottle>(registry));
+        compass::webkit::MaybeAddPresentAsThrottle(registry);
       });
   arcmod::GetAgentTabCreatedHook() =
       base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
+  // ArcMod's app side shows the site in Safari's engine instead, as for a refused license.
+  compass::webkit::WebKitPlayerFactoryImpl::SetFailedCallback(
+      base::BindRepeating([](content::WebContents* contents) {
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:@"ArcModProtectedMediaFailed"
+                          object:[ArcWebContents wrapperForWebContents:contents]
+                        userInfo:@{@"keySystem" : @(compass::webkit::kFairPlayKeySystem), @"gaveUp" : @NO}];
+      }));
 }
 
 class ArcContentsObserver : public content::WebContentsObserver,
@@ -1316,6 +1328,7 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
     auto* native = static_cast<content::WebContents*>(const_cast<void*>(contents));
     _contents = native->GetWeakPtr();
     InstallNavigationPolicyHook();
+    compass::webkit::AttachPresentAsUserAgent(native);
     if (auto* helper = sessions::SessionTabHelper::FromWebContents(native)) {
       _sessionIdentifier = helper->session_id().id();
     }

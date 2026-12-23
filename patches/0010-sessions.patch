@@ -62,7 +62,7 @@ index cfca5cf128..c80c1e0a9a 100644
  
  // static
 diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
-index f2a9542aea..2144ce53b6 100644
+index f2a9542aea..63ace8aab8 100644
 --- a/chrome/browser/ui/browser_tabrestore.cc
 +++ b/chrome/browser/ui/browser_tabrestore.cc
 @@ -4,6 +4,10 @@
@@ -76,7 +76,22 @@ index f2a9542aea..2144ce53b6 100644
  #include <map>
  #include <memory>
  #include <utility>
-@@ -143,7 +147,8 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
+@@ -97,6 +101,14 @@ std::unique_ptr<WebContents> CreateRestoredTab(
+   ua_override.ua_string_override = user_agent_override.ua_string_override;
+   ua_override.ua_metadata_override = blink::UserAgentMetadata::Demarshal(
+       user_agent_override.opaque_ua_metadata_override);
++  // ArcMod: a site's identity is decided when it loads (present_as_user_agent),
++  // so a tab doesn't keep one from before the feature or its string changed.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    ua_override = blink::UserAgentOverride();
++    for (const auto& entry : entries) {
++      entry->SetIsOverridingUserAgent(false);
++    }
++  }
+   web_contents->SetUserAgentOverride(ua_override, false);
+   web_contents->GetController().Restore(selected_navigation,
+                                         RestoreType::kRestored, &entries);
+@@ -143,7 +155,8 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
                                  bool select,
                                  bool pin,
                                  bool from_session_restore,
@@ -86,7 +101,7 @@ index f2a9542aea..2144ce53b6 100644
    TabStripModel* const tab_strip_model = browser->tab_strip_model();
  
    int add_types = select ? AddTabTypes::ADD_ACTIVE : AddTabTypes::ADD_NONE;
-@@ -178,6 +183,14 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
+@@ -178,6 +191,14 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
    }
  
    WebContents* raw_web_contents = web_contents.get();
@@ -101,7 +116,7 @@ index f2a9542aea..2144ce53b6 100644
  
    // The two cases we could run into are -
    // 1. Tab was a part of a group that is no longer present.
-@@ -194,6 +207,8 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
+@@ -194,6 +215,8 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
                                           add_types, group);
    }
  
@@ -110,7 +125,7 @@ index f2a9542aea..2144ce53b6 100644
    if (from_session_restore) {
      // Indicate that the tab is created by session restore. This is used to hide
      // the throbber when a background restored tab is loading.
-@@ -283,7 +298,8 @@ WebContents* AddRestoredTab(
+@@ -283,7 +306,8 @@ WebContents* AddRestoredTab(
      const sessions::SerializedUserAgentOverride& user_agent_override,
      const std::map<std::string, std::string>& extra_data,
      bool from_session_restore,
@@ -120,7 +135,7 @@ index f2a9542aea..2144ce53b6 100644
    const bool initially_hidden = !select || browser->GetWindow()->IsMinimized();
    std::unique_ptr<WebContents> web_contents = CreateRestoredTab(
        browser, navigations, selected_navigation, extension_app_id,
-@@ -292,7 +308,7 @@ WebContents* AddRestoredTab(
+@@ -292,7 +316,7 @@ WebContents* AddRestoredTab(
  
    return AddRestoredTabImpl(std::move(web_contents), browser, tab_index, group,
                              select, pin, from_session_restore,

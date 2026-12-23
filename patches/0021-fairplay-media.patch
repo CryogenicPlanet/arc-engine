@@ -1,0 +1,704 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 147d152e51..d66d53710f 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -4017,6 +4017,7 @@ source_set("browser") {
+   }
+   if (is_mac) {
+     deps += [
++      "//arc/third_party/compass/media/webkit:browser",  # ArcMod: FairPlay.
+       ":app_controller_mac",
+       ":chrome_browser_application_mac",
+       ":global_keyboard_shortcuts_mac",
+diff --git a/chrome/browser/chrome_browser_interface_binders.cc b/chrome/browser/chrome_browser_interface_binders.cc
+index d2299aa672..a764b193fe 100644
+--- a/chrome/browser/chrome_browser_interface_binders.cc
++++ b/chrome/browser/chrome_browser_interface_binders.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/chrome_browser_interface_binders.h"
+ 
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "arc/third_party/compass/media/webkit/browser/webkit_player_factory_impl.h"
++#endif
++
+ #include <utility>
+ 
+ #include "base/feature_list.h"
+@@ -582,6 +587,12 @@ void PopulateChromeFrameBinders(
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC)
+   map->Add<blink::mojom::ShareService>(&ShareServiceImpl::Create);
+ #endif
++
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: FairPlay's player and keys. The pipe closes while they're off.
++  map->Add<compass::mojom::WebKitPlayerFactory>(
++      &compass::webkit::WebKitPlayerFactoryImpl::Create);
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   map->Add<blink::mojom::ShareService>(
+       &ForwardToJavaFrame<blink::mojom::ShareService>);
+diff --git a/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn b/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn
+index 4318db6db4..e0d0dd350c 100644
+--- a/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn
++++ b/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn
+@@ -22,6 +22,7 @@ source_set("impl") {
+   ]
+ 
+   deps = [
++    "//arc/third_party/compass/media/webkit:common",
+     ":prefetch_service",
+     "//chrome/browser/battery",
+     "//chrome/browser/data_saver",
+diff --git a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
+index e2e06ca2de..63ab28cab2 100644
+--- a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
++++ b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.h"
+ 
++#include "arc/third_party/compass/media/webkit/common/webkit_player_features.h"
+ #include "chrome/browser/battery/battery_saver.h"
+ #include "chrome/browser/data_saver/data_saver.h"
+ #if BUILDFLAG(IS_ANDROID)
+@@ -63,6 +64,11 @@ void ChromePrefetchServiceDelegate::ReportOriginRetryAfter(
+ 
+ bool ChromePrefetchServiceDelegate::IsOriginOutsideRetryAfterWindow(
+     const GURL& url) {
++  // ArcMod: a prefetch says Chrome, also to the sites that see Safari.
++  if (compass::webkit::IsFairPlayEnabled() &&
++      compass::webkit::IsSafariSite(url)) {
++    return false;
++  }
+   return origin_decider_->IsOriginOutsideRetryAfterWindow(url);
+ }
+ 
+diff --git a/components/cdm/renderer/external_clear_key_key_system_info.cc b/components/cdm/renderer/external_clear_key_key_system_info.cc
+index 14cb336290..ae8248b702 100644
+--- a/components/cdm/renderer/external_clear_key_key_system_info.cc
++++ b/components/cdm/renderer/external_clear_key_key_system_info.cc
+@@ -67,6 +67,7 @@ bool ExternalClearKeyKeySystemInfo::IsSupportedInitDataType(
+     case media::EmeInitDataType::KEYIDS:
+       return true;
+ 
++    case media::EmeInitDataType::SINF:  // ArcMod: FairPlay only.
+     case media::EmeInitDataType::UNKNOWN:
+       return false;
+   }
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index cf78814644..9dae7b6199 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -231,6 +231,7 @@ target(link_target_type, "renderer") {
+     "//base",
+     "//base:i18n",
+     "//build:chromecast_buildflags",
++    "//arc/third_party/compass/media/webkit:renderer",  # ArcMod: the WebKit player.
+     "//cc",
+     "//cc/animation",
+     "//cc/mojo_embedder",
+diff --git a/content/renderer/media/media_factory.cc b/content/renderer/media/media_factory.cc
+index 8ca8345d5f..6e69895433 100644
+--- a/content/renderer/media/media_factory.cc
++++ b/content/renderer/media/media_factory.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "content/renderer/media/media_factory.h"
+ 
++#include "arc/third_party/compass/media/webkit/renderer/safari_page.h"
++#include "arc/third_party/compass/media/webkit/renderer/webkit_renderer_hooks.h"
++
+ #include <memory>
+ #include <string>
+ #include <tuple>
+@@ -558,6 +561,21 @@ MediaFactory::CreateRendererFactorySelector(
+                                      std::move(factory));
+   }
+ 
++  // ArcMod: MSE players that play in WebKit on macOS
++  //. Only with Chromium's own renderer as the
++  // base (Chrome's embedder sets none above).
++  if (!is_base_renderer_factory_set) {
++    compass::webkit::AddRendererFactory(
++        factory_selector.get(), GURL(url),
++        compass::webkit::IsSafariPage(render_frame_->GetWebFrame()),
++        base::BindRepeating(
++            [](MediaFactory* factory, mojo::GenericPendingReceiver receiver) {
++              factory->GetInterfaceBroker().GetInterface(std::move(receiver));
++            },
++            // The frame's MediaFactory outlives its players.
++            base::Unretained(this)));
++  }
++
+ #if BUILDFLAG(IS_ANDROID)
+   // FlingingRendererClientFactory (FRCF) setup.
+   auto flinging_factory = std::make_unique<FlingingRendererClientFactory>(
+@@ -826,6 +844,16 @@ media::CdmFactory* MediaFactory::GetCdmFactory() {
+   cdm_factory_ = std::make_unique<media::DefaultCdmFactory>();
+ #endif  // BUILDFLAG(ENABLE_MOJO_CDM)
+ 
++  // ArcMod: FairPlay (com.apple.fps) on macOS.
++  cdm_factory_ = compass::webkit::WrapCdmFactory(
++      std::move(cdm_factory_),
++      base::BindRepeating(
++          [](MediaFactory* factory, mojo::GenericPendingReceiver receiver) {
++            factory->GetInterfaceBroker().GetInterface(std::move(receiver));
++          },
++          // `this` owns the CDM factory.
++          base::Unretained(this)));
++
+   return cdm_factory_.get();
+ }
+ 
+diff --git a/media/base/cdm_context.cc b/media/base/cdm_context.cc
+index 2a2d737bcb..3bcb1f11ce 100644
+--- a/media/base/cdm_context.cc
++++ b/media/base/cdm_context.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "media/base/cdm_context.h"
+ 
++#include <atomic>
++
+ #include "build/build_config.h"
+ #include "media/base/callback_registry.h"
+ 
+@@ -59,4 +61,32 @@ chromeos::ChromeOsCdmContext* CdmContext::GetChromeOsCdmContext() {
+ }
+ #endif
+ 
++namespace {
++std::atomic<CdmRequiresEmbedderRendererCB> g_requires_embedder_renderer{
++    nullptr};
++std::atomic<KeySystemDecodesInHardwareCB> g_decodes_in_hardware{nullptr};
++}  // namespace
++
++void SetKeySystemDecodesInHardwareCB(KeySystemDecodesInHardwareCB callback) {
++  g_decodes_in_hardware.store(callback);
++}
++
++bool KeySystemDecodesInHardware(const std::string& key_system) {
++  KeySystemDecodesInHardwareCB callback = g_decodes_in_hardware.load();
++  return callback && callback(key_system);
++}
++
++void SetCdmRequiresEmbedderRendererCB(CdmRequiresEmbedderRendererCB callback) {
++  g_requires_embedder_renderer.store(callback);
++}
++
++bool CdmRequiresEmbedderRenderer(CdmContext* cdm_context) {
++  CdmRequiresEmbedderRendererCB callback = g_requires_embedder_renderer.load();
++  if (!callback || !cdm_context) {
++    return false;
++  }
++  std::optional<base::UnguessableToken> cdm_id = cdm_context->GetCdmId();
++  return cdm_id && callback(*cdm_id);
++}
++
+ }  // namespace media
+diff --git a/media/base/cdm_context.h b/media/base/cdm_context.h
+index ec83c4b784..ad588dc30c 100644
+--- a/media/base/cdm_context.h
++++ b/media/base/cdm_context.h
+@@ -6,6 +6,7 @@
+ #define MEDIA_BASE_CDM_CONTEXT_H_
+ 
+ #include <optional>
++#include <string>
+ 
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -129,6 +130,25 @@ class MEDIA_EXPORT CdmContext {
+   CdmContext();
+ };
+ 
++// ArcMod: whether a CDM's players need the embedder's renderer
++// (RendererType::kContentEmbedderDefined), as FairPlay's do on macOS: they
++// play in the WebKit player (//arc/third_party/compass/media/webkit).
++// The embedder sets the callback; it's asked with the CDM's id.
++using CdmRequiresEmbedderRendererCB =
++    bool (*)(const base::UnguessableToken& cdm_id);
++MEDIA_EXPORT void SetCdmRequiresEmbedderRendererCB(
++    CdmRequiresEmbedderRendererCB callback);
++MEDIA_EXPORT bool CdmRequiresEmbedderRenderer(CdmContext* cdm_context);
++
++// ArcMod: whether a key system's CDM always decodes in hardware, as
++// FairPlay's (in WebKit) does: MediaCapabilities reports its video as
++// smooth and power efficient, as Safari does, rather than going by
++// Chromium's playback history. The embedder sets the callback.
++using KeySystemDecodesInHardwareCB = bool (*)(const std::string& key_system);
++MEDIA_EXPORT void SetKeySystemDecodesInHardwareCB(
++    KeySystemDecodesInHardwareCB callback);
++MEDIA_EXPORT bool KeySystemDecodesInHardware(const std::string& key_system);
++
+ // A reference holder to make sure the CdmContext is always valid as long as
+ // |this| is alive. Typically |this| will hold a reference (directly or
+ // indirectly) to the host, e.g. a ContentDecryptionModule.
+diff --git a/media/base/eme_constants.cc b/media/base/eme_constants.cc
+index 0d264a4990..8a574e369b 100644
+--- a/media/base/eme_constants.cc
++++ b/media/base/eme_constants.cc
+@@ -16,6 +16,8 @@ const char* EmeInitDataTypeToString(EmeInitDataType init_data_type) {
+       return "cenc";
+     case EmeInitDataType::KEYIDS:
+       return "keyids";
++    case EmeInitDataType::SINF:
++      return "sinf";
+     case EmeInitDataType::UNKNOWN:
+       return "unknown";
+   }
+@@ -33,6 +35,9 @@ EmeInitDataType StringToEmeInitDataType(std::string_view init_data_type) {
+   if (init_data_type == "webm") {
+     return EmeInitDataType::WEBM;
+   }
++  if (init_data_type == "sinf") {
++    return EmeInitDataType::SINF;
++  }
+ 
+   return EmeInitDataType::UNKNOWN;
+ }
+diff --git a/media/base/eme_constants.h b/media/base/eme_constants.h
+index 86d1f461bd..06e43dca2d 100644
+--- a/media/base/eme_constants.h
++++ b/media/base/eme_constants.h
+@@ -23,7 +23,11 @@ enum class EmeInitDataType {
+   WEBM,
+   CENC,
+   KEYIDS,
+-  kMaxValue = KEYIDS,
++  // ArcMod: FairPlay's "sinf" (an fMP4 init segment's protection scheme
++  // info box), as in Safari; players ask com.apple.fps for it with MSE.
++  // Only com.apple.fps takes it (//arc/third_party/compass/media/webkit).
++  SINF,
++  kMaxValue = SINF,
+ };
+ 
+ // Returns the canonical string representation of |init_data_type| as defined
+diff --git a/media/base/pipeline_impl.cc b/media/base/pipeline_impl.cc
+index b9a667efea..ae29aebd71 100644
+--- a/media/base/pipeline_impl.cc
++++ b/media/base/pipeline_impl.cc
+@@ -734,6 +734,11 @@ void PipelineImpl::RendererWrapper::CreateRendererInternal(
+   }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++  // ArcMod: FairPlay's CDM plays through the WebKit player's renderer.
++  if (cdm_context_ && CdmRequiresEmbedderRenderer(cdm_context_)) {
++    renderer_type = RendererType::kContentEmbedderDefined;
++  }
++
+   // During Resume(), the |default_renderer_| might already match the
+   // |renderer_type|, in which case we shouldn't need to create a new one.
+   if (!default_renderer_ ||
+diff --git a/media/cdm/cdm_type_conversion.cc b/media/cdm/cdm_type_conversion.cc
+index 004a1ea34e..5ef5322423 100644
+--- a/media/cdm/cdm_type_conversion.cc
++++ b/media/cdm/cdm_type_conversion.cc
+@@ -129,6 +129,7 @@ cdm::InitDataType ToCdmInitDataType(EmeInitDataType init_data_type) {
+       return cdm::kKeyIds;
+     case EmeInitDataType::WEBM:
+       return cdm::kWebM;
++    case EmeInitDataType::SINF:  // ArcMod: FairPlay only, never a library CDM.
+     case EmeInitDataType::UNKNOWN:
+       break;
+   }
+diff --git a/media/filters/chunk_demuxer.cc b/media/filters/chunk_demuxer.cc
+index 5cbe393ad3..02c7ba2ece 100644
+--- a/media/filters/chunk_demuxer.cc
++++ b/media/filters/chunk_demuxer.cc
+@@ -12,6 +12,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
+ #include "base/not_fatal_until.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/task/bind_post_task.h"
+@@ -450,6 +451,19 @@ ChunkDemuxerStream::GetPendingBuffers_Locked() {
+   return {SourceBufferStreamStatus::kSuccess, std::move(output_buffers)};
+ }
+ 
++namespace {
++
++ChunkDemuxerObserverFactory& CompassObserverFactory() {
++  static base::NoDestructor<ChunkDemuxerObserverFactory> factory;
++  return *factory;
++}
++
++}  // namespace
++
++void SetChunkDemuxerObserverFactory(ChunkDemuxerObserverFactory factory) {
++  CompassObserverFactory() = std::move(factory);
++}
++
+ ChunkDemuxer::ChunkDemuxer(
+     base::OnceClosure open_cb,
+     base::RepeatingClosure progress_cb,
+@@ -462,6 +476,9 @@ ChunkDemuxer::ChunkDemuxer(
+   DCHECK(open_cb_);
+   DCHECK(encrypted_media_init_data_cb_);
+   MEDIA_LOG(INFO, media_log_) << GetDisplayName();
++  if (CompassObserverFactory()) {
++    compass_observer_ = CompassObserverFactory().Run();
++  }
+ }
+ 
+ std::string ChunkDemuxer::GetDisplayName() const {
+@@ -662,8 +679,12 @@ ChunkDemuxer::Status ChunkDemuxer::AddId(
+   }
+ 
+   DCHECK(init_cb_);
+-  return AddIdInternal(id, StreamParserFactory::Create(std::move(audio_config)),
+-                       std::nullopt);
++  Status status = AddIdInternal(
++      id, StreamParserFactory::Create(std::move(audio_config)), std::nullopt);
++  if (status == kOk && compass_observer_) {
++    compass_observer_->OnUnsupportedSourceBuffer(id);
++  }
++  return status;
+ }
+ 
+ ChunkDemuxer::Status ChunkDemuxer::AddId(
+@@ -685,8 +706,12 @@ ChunkDemuxer::Status ChunkDemuxer::AddId(
+   }
+ 
+   DCHECK(init_cb_);
+-  return AddIdInternal(id, StreamParserFactory::Create(std::move(video_config)),
+-                       std::nullopt);
++  Status status = AddIdInternal(
++      id, StreamParserFactory::Create(std::move(video_config)), std::nullopt);
++  if (status == kOk && compass_observer_) {
++    compass_observer_->OnUnsupportedSourceBuffer(id);
++  }
++  return status;
+ }
+ 
+ ChunkDemuxer::Status ChunkDemuxer::AddId(const std::string& id,
+@@ -713,8 +738,12 @@ ChunkDemuxer::Status ChunkDemuxer::AddId(const std::string& id,
+     return ChunkDemuxer::kNotSupported;
+   }
+ 
+-  return AddIdInternal(id, std::move(stream_parser),
+-                       ExpectedCodecs(content_type, codecs));
++  Status status = AddIdInternal(id, std::move(stream_parser),
++                                ExpectedCodecs(content_type, codecs));
++  if (status == kOk && compass_observer_) {
++    compass_observer_->OnAddId(id, content_type, codecs);
++  }
++  return status;
+ }
+ 
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+@@ -800,6 +829,9 @@ void ChunkDemuxer::SetParseWarningCallback(
+ }
+ 
+ void ChunkDemuxer::RemoveId(const std::string& id) {
++  if (compass_observer_) {
++    compass_observer_->OnRemoveId(id);
++  }
+   DVLOG(1) << __func__ << " id=" << id;
+   base::AutoLock auto_lock(lock_);
+   CHECK(IsValidId_Locked(id));
+@@ -913,7 +945,17 @@ bool ChunkDemuxer::EvictCodedFrames(const std::string& id,
+     LOG(WARNING) << __func__ << " stream " << id << " not found";
+     return false;
+   }
+-  return itr->second->EvictCodedFrames(currentMediaTime, newDataSize);
++  if (!compass_observer_) {
++    return itr->second->EvictCodedFrames(currentMediaTime, newDataSize);
++  }
++  // ArcMod: tell the observer what eviction dropped.
++  Ranges<base::TimeDelta> before =
++      itr->second->GetBufferedRanges(duration_, state_ == ENDED);
++  bool result = itr->second->EvictCodedFrames(currentMediaTime, newDataSize);
++  Ranges<base::TimeDelta> after =
++      itr->second->GetBufferedRanges(duration_, state_ == ENDED);
++  compass_observer_->OnEvicted(id, before, after);
++  return result;
+ }
+ 
+ bool ChunkDemuxer::AppendToParseBuffer(const std::string& id,
+@@ -921,6 +963,9 @@ bool ChunkDemuxer::AppendToParseBuffer(const std::string& id,
+   DVLOG(1) << "AppendToParseBuffer(" << id << ", " << data.size() << ")";
+ 
+   DCHECK(!id.empty());
++  if (compass_observer_ && !data.empty()) {
++    compass_observer_->OnAppendToParseBuffer(id, data);
++  }
+ 
+   if (data.empty()) {
+     // We don't DCHECK that |state_| != ENDED here, since |state_| is protected
+@@ -980,6 +1025,10 @@ StreamParser::ParseStatus ChunkDemuxer::RunSegmentParserLoop(
+ 
+   DCHECK(!id.empty());
+   DCHECK(timestamp_offset);
++  if (compass_observer_) {
++    compass_observer_->OnRunSegmentParserLoop(
++        id, append_window_start, append_window_end, *timestamp_offset);
++  }
+ 
+   Ranges<base::TimeDelta> ranges;
+ 
+@@ -1095,6 +1144,9 @@ void ChunkDemuxer::ResetParserState(const std::string& id,
+                                     base::TimeDelta append_window_end,
+                                     base::TimeDelta* timestamp_offset) {
+   DVLOG(1) << "ResetParserState(" << id << ")";
++  if (compass_observer_) {
++    compass_observer_->OnResetParserState(id);
++  }
+   base::AutoLock auto_lock(lock_);
+   DCHECK(!id.empty());
+   CHECK(IsValidId_Locked(id));
+@@ -1122,6 +1174,9 @@ void ChunkDemuxer::Remove(const std::string& id,
+                           base::TimeDelta end) {
+   DVLOG(1) << "Remove(" << id << ", " << start.InSecondsF()
+            << ", " << end.InSecondsF() << ")";
++  if (compass_observer_) {
++    compass_observer_->OnRemove(id, start, end);
++  }
+   base::AutoLock auto_lock(lock_);
+ 
+   DCHECK(!id.empty());
+@@ -1175,6 +1230,9 @@ void ChunkDemuxer::ChangeType(const std::string& id,
+                               const std::string& codecs) {
+   DVLOG(1) << __func__ << " id=" << id << " content_type=" << content_type
+            << " codecs=" << codecs;
++  if (compass_observer_) {
++    compass_observer_->OnChangeType(id, content_type, codecs);
++  }
+ 
+   base::AutoLock auto_lock(lock_);
+ 
+@@ -1211,6 +1269,9 @@ double ChunkDemuxer::GetDuration_Locked() {
+ }
+ 
+ void ChunkDemuxer::SetDuration(double duration) {
++  if (compass_observer_) {
++    compass_observer_->OnSetDuration(duration);
++  }
+   base::AutoLock auto_lock(lock_);
+   DVLOG(1) << "SetDuration(" << duration << ")";
+   DCHECK_GE(duration, 0);
+@@ -1271,6 +1332,9 @@ bool ChunkDemuxer::GetGenerateTimestampsFlag(const std::string& id) {
+ 
+ void ChunkDemuxer::SetSequenceMode(const std::string& id,
+                                    bool sequence_mode) {
++  if (compass_observer_) {
++    compass_observer_->OnSetSequenceMode(id, sequence_mode);
++  }
+   base::AutoLock auto_lock(lock_);
+   DVLOG(1) << "SetSequenceMode(" << id << ", " << sequence_mode << ")";
+   CHECK(IsValidId_Locked(id));
+@@ -1282,6 +1346,9 @@ void ChunkDemuxer::SetSequenceMode(const std::string& id,
+ void ChunkDemuxer::SetGroupStartTimestampIfInSequenceMode(
+     const std::string& id,
+     base::TimeDelta timestamp_offset) {
++  if (compass_observer_) {
++    compass_observer_->OnSetGroupStartTimestamp(id, timestamp_offset);
++  }
+   base::AutoLock auto_lock(lock_);
+   DVLOG(1) << "SetGroupStartTimestampIfInSequenceMode(" << id << ", "
+            << timestamp_offset.InSecondsF() << ")";
+@@ -1294,6 +1361,9 @@ void ChunkDemuxer::SetGroupStartTimestampIfInSequenceMode(
+ 
+ 
+ void ChunkDemuxer::MarkEndOfStream(PipelineStatus status) {
++  if (compass_observer_) {
++    compass_observer_->OnMarkEndOfStream(status != PIPELINE_OK);
++  }
+   DVLOG(1) << "MarkEndOfStream(" << status << ")";
+   base::AutoLock auto_lock(lock_);
+   DCHECK_NE(state_, WAITING_FOR_INIT);
+@@ -1335,6 +1405,9 @@ void ChunkDemuxer::MarkEndOfStream(PipelineStatus status) {
+ }
+ 
+ void ChunkDemuxer::UnmarkEndOfStream() {
++  if (compass_observer_) {
++    compass_observer_->OnUnmarkEndOfStream();
++  }
+   DVLOG(1) << "UnmarkEndOfStream()";
+   base::AutoLock auto_lock(lock_);
+   DCHECK(state_ == ENDED || state_ == SHUTDOWN || state_ == PARSE_ERROR)
+diff --git a/media/filters/chunk_demuxer.h b/media/filters/chunk_demuxer.h
+index 1f00acff89..d47f64ec9b 100644
+--- a/media/filters/chunk_demuxer.h
++++ b/media/filters/chunk_demuxer.h
+@@ -14,6 +14,8 @@
+ #include <vector>
+ 
+ #include "base/containers/circular_deque.h"
++#include "base/containers/span.h"
++#include "base/functional/callback.h"
+ #include "base/memory/memory_pressure_listener.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/synchronization/lock.h"
+@@ -202,6 +204,54 @@ class MEDIA_EXPORT ChunkDemuxerStream : public DemuxerStream {
+ 
+ // Demuxer implementation that allows chunks of media data to be passed
+ // from JavaScript to the media stack.
++// ArcMod: sees every MSE operation on a ChunkDemuxer, in order, with the
++// bytes appended, so the same stream can be played elsewhere (the WebKit
++// player, //arc/third_party/compass/media/webkit). Called on
++// the thread making the call (Blink's main thread or an MSE worker), some
++// with the demuxer's lock held: it must not call back into the demuxer.
++class MEDIA_EXPORT ChunkDemuxerObserver {
++ public:
++  virtual ~ChunkDemuxerObserver() = default;
++  virtual void OnAddId(const std::string& id,
++                       const std::string& content_type,
++                       const std::string& codecs) = 0;
++  // A SourceBuffer of WebCodecs chunks, which have no bytes to relay.
++  virtual void OnUnsupportedSourceBuffer(const std::string& id) = 0;
++  virtual void OnRemoveId(const std::string& id) = 0;
++  virtual void OnAppendToParseBuffer(const std::string& id,
++                                     base::span<const uint8_t> data) = 0;
++  // `timestamp_offset` as it is before this run parses anything.
++  virtual void OnRunSegmentParserLoop(const std::string& id,
++                                      base::TimeDelta append_window_start,
++                                      base::TimeDelta append_window_end,
++                                      base::TimeDelta timestamp_offset) = 0;
++  virtual void OnResetParserState(const std::string& id) = 0;
++  virtual void OnRemove(const std::string& id,
++                        base::TimeDelta start,
++                        base::TimeDelta end) = 0;
++  // Coded frame eviction: what `id` had buffered before and after.
++  virtual void OnEvicted(const std::string& id,
++                         const Ranges<base::TimeDelta>& before,
++                         const Ranges<base::TimeDelta>& after) = 0;
++  virtual void OnChangeType(const std::string& id,
++                            const std::string& content_type,
++                            const std::string& codecs) = 0;
++  virtual void OnSetSequenceMode(const std::string& id,
++                                 bool sequence_mode) = 0;
++  virtual void OnSetGroupStartTimestamp(const std::string& id,
++                                        base::TimeDelta timestamp) = 0;
++  virtual void OnSetDuration(double duration) = 0;
++  virtual void OnMarkEndOfStream(bool error) = 0;
++  virtual void OnUnmarkEndOfStream() = 0;
++};
++
++// ArcMod: makes an observer for each ChunkDemuxer made from then on in this
++// process (null for none). Set once, before any media player.
++using ChunkDemuxerObserverFactory =
++    base::RepeatingCallback<std::unique_ptr<ChunkDemuxerObserver>()>;
++MEDIA_EXPORT void SetChunkDemuxerObserverFactory(
++    ChunkDemuxerObserverFactory factory);
++
+ class MEDIA_EXPORT ChunkDemuxer : public Demuxer {
+  public:
+   enum Status {
+@@ -226,6 +276,10 @@ class MEDIA_EXPORT ChunkDemuxer : public Demuxer {
+ 
+   ~ChunkDemuxer() override;
+ 
++  // ArcMod: this demuxer's observer (SetChunkDemuxerObserverFactory()), or
++  // null.
++  ChunkDemuxerObserver* compass_observer() { return compass_observer_.get(); }
++
+   // Demuxer implementation.
+   std::string GetDisplayName() const override;
+   DemuxerType GetDemuxerType() const override;
+@@ -540,6 +594,9 @@ class MEDIA_EXPORT ChunkDemuxer : public Demuxer {
+   // Executes |seek_cb_| with |status| and closes out the async trace.
+   void RunSeekCB_Locked(PipelineStatus status);
+ 
++  // ArcMod: see compass_observer().
++  std::unique_ptr<ChunkDemuxerObserver> compass_observer_;
++
+   mutable base::Lock lock_;
+   State state_ = WAITING_FOR_INIT;
+   bool cancel_next_seek_ = false;
+diff --git a/media/mojo/clients/BUILD.gn b/media/mojo/clients/BUILD.gn
+index b0ccf8e6ad..8753c7905b 100644
+--- a/media/mojo/clients/BUILD.gn
++++ b/media/mojo/clients/BUILD.gn
+@@ -12,6 +12,7 @@ source_set("clients") {
+ 
+     # Mirroring Service needs the video accelerated encoder mojom interfaces.
+     "//components/mirroring/service:mirroring_service",
++    "//arc/third_party/compass/media/webkit:renderer",  # ArcMod: FairPlay's MojoCdm.
+     "//content/renderer:*",
+ 
+     # TODO(xhwang): Only allow //media/mojo/services:unit_tests
+diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+index 20f4e5af60..83f03bd2f4 100644
+--- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
++++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+@@ -15,6 +15,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "media/base/cdm_context.h"
+ #include "media/base/media_switches.h"
+ #include "media/base/media_util.h"
+ #include "media/base/mime_util.h"
+@@ -1436,6 +1437,13 @@ void MediaCapabilities::GetPerfInfo(
+     // and the same CDM implementation, and hence the same performance.
+     key_system = access->GetInternalKeySystem();
+     use_hw_secure_codecs = access->UseHardwareSecureCodecs();
++    // ArcMod: CDMs that always decode in hardware (FairPlay, in WebKit).
++    if (media::KeySystemDecodesInHardware(key_system.Utf8())) {
++      MediaCapabilitiesDecodingInfo* info = CreateDecodingInfoWith(true);
++      info->setKeySystemAccess(access);
++      resolver->Resolve(info);
++      return;
++    }
+   }
+ 
+   if (!EnsurePerfHistoryService(execution_context)) {
+diff --git a/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc b/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc
+index c37b7bd47c..17b7f166c5 100644
+--- a/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc
+@@ -78,6 +78,12 @@ bool SanitizeInitData(media::EmeInitDataType init_data_type,
+       sanitized_init_data->assign(init_data.begin(), init_data.end());
+       return true;
+ 
++    case media::EmeInitDataType::SINF:
++      // ArcMod: a sinf box for FairPlay (//arc/third_party/compass/media/webkit);
++      // WebKit, which the CDM hands it to, checks it.
++      sanitized_init_data->assign(init_data.begin(), init_data.end());
++      return true;
++
+     case media::EmeInitDataType::CENC:
+       sanitized_init_data->assign(init_data.begin(), init_data.end());
+       if (!media::ValidatePsshInput(*sanitized_init_data)) {
+diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.cc b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+index eb6d6f364d..d8a6a1dfe2 100644
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+@@ -1676,6 +1676,15 @@ void WebMediaPlayerImpl::SetContentDecryptionModule(
+   DVLOG(1) << __func__ << ": cdm = " << cdm;
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+ 
++  // ArcMod: FairPlay's CDM decrypts in WebKit, never on Chromium's threads,
++  // so it can be removed, as Safari allows; Apple's player does that when it
++  // starts over.
++  if (!cdm && cdm_context_ref_ &&
++      media::CdmRequiresEmbedderRenderer(cdm_context_ref_->GetCdmContext())) {
++    result.Complete();
++    return;
++  }
++
+   // Once the CDM is set it can't be cleared as there may be frames being
+   // decrypted on other threads. So fail this request.
+   // http://crbug.com/40407494#comment8.
+@@ -1835,6 +1844,16 @@ void WebMediaPlayerImpl::SetCdmInternal(WebContentDecryptionModule* cdm) {
+   pipeline_controller_->SetCdm(
+       cdm_context,
+       blink::BindOnce(&WebMediaPlayerImpl::OnCdmAttached, weak_this_));
++
++  // ArcMod: FairPlay's CDM plays through the WebKit player's renderer,
++  // which the pipeline picks when it makes one
++  // (media::CdmRequiresEmbedderRenderer()); a pipeline already playing with
++  // another (clear content first, or MediaKeys set late) restarts to get it
++  //.
++  if (media::CdmRequiresEmbedderRenderer(cdm_context) &&
++      renderer_type_ != media::RendererType::kContentEmbedderDefined) {
++    ScheduleRestart();
++  }
+ }
+ 
+ void WebMediaPlayerImpl::OnCdmAttached(bool success) {

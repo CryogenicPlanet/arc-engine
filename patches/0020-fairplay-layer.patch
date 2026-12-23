@@ -1,0 +1,555 @@
+diff --git a/chrome/gpu/BUILD.gn b/chrome/gpu/BUILD.gn
+index 1ee3dd2a36..848389a08d 100644
+--- a/chrome/gpu/BUILD.gn
++++ b/chrome/gpu/BUILD.gn
+@@ -28,6 +28,11 @@ static_library("gpu") {
+     "chrome_content_gpu_client.h",
+   ]
+ 
++  if (is_mac) {
++    # ArcMod: the WebKit player layer registry.
++    deps += [ "//arc/third_party/compass/ui/external_layer:gpu_binder" ]
++  }
++
+   if (is_chromeos) {
+     deps += [
+       "//chromeos/ash/experiences/arc/mojom:media",
+diff --git a/chrome/gpu/browser_exposed_gpu_interfaces.cc b/chrome/gpu/browser_exposed_gpu_interfaces.cc
+index ac93923554..b5cf03b998 100644
+--- a/chrome/gpu/browser_exposed_gpu_interfaces.cc
++++ b/chrome/gpu/browser_exposed_gpu_interfaces.cc
+@@ -4,6 +4,13 @@
+ 
+ #include "chrome/gpu/browser_exposed_gpu_interfaces.h"
+ 
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "base/functional/bind.h"
++#include "base/task/single_thread_task_runner.h"
++#include "arc/third_party/compass/ui/external_layer/external_layer_registry_impl.h"
++#endif
++
+ #include "base/memory/scoped_refptr.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
+@@ -118,4 +125,12 @@ void ExposeChromeGpuInterfacesToBrowser(
+       base::SingleThreadTaskRunner::GetCurrentDefault());
+ #endif  // BUILDFLAG(IS_CHROMEOS) &&
+         // BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: which CoreAnimation context (a WebKit player's view, in the
++  // browser process) to host for a video-hole overlay plane. Only the browser
++  // can register one.
++  binders->Add<compass::mojom::ExternalLayerRegistry>(
++      base::BindRepeating(&compass::BindExternalLayerRegistry),
++      base::SingleThreadTaskRunner::GetCurrentDefault());
++#endif
+ }
+diff --git a/components/viz/service/display/ca_layer_overlay.cc b/components/viz/service/display/ca_layer_overlay.cc
+index 80502b34a1..9bc1312c38 100644
+--- a/components/viz/service/display/ca_layer_overlay.cc
++++ b/components/viz/service/display/ca_layer_overlay.cc
+@@ -20,6 +20,7 @@
+ #include "components/viz/common/quads/solid_color_draw_quad.h"
+ #include "components/viz/common/quads/texture_draw_quad.h"
+ #include "components/viz/common/quads/tile_draw_quad.h"
++#include "components/viz/common/quads/video_hole_draw_quad.h"
+ #include "components/viz/service/display/display_resource_provider.h"
+ #include "third_party/skia/include/effects/SkColorMatrix.h"
+ #include "ui/base/cocoa/ca_backdrop_filter_api.h"
+@@ -488,6 +489,17 @@ class CALayerOverlayProcessorInternal {
+             ca_layer_overlay);
+       case DrawQuad::Material::kSurfaceContent:
+         return gfx::kCALayerFailedSurfaceContent;
++#if BUILDFLAG(IS_MAC)
++      case DrawQuad::Material::kVideoHole:
++        // ArcMod: a WebKit player's layer goes here.
++        ca_layer_overlay->external_layer_id =
++            VideoHoleDrawQuad::MaterialCast(quad)->overlay_plane_id;
++        // No resource to lock or draw: schedule it like a transparent solid
++        // color layer, which the CA renderer turns into the hosting layer.
++        ca_layer_overlay->color = SkColors::kTransparent;
++        ca_layer_overlay->is_solid_color = true;
++        return gfx::kCALayerSuccess;
++#endif
+       default:
+         break;
+     }
+@@ -596,6 +608,14 @@ void CALayerOverlayProcessor::PutForcedOverlayContentIntoUnderlays(
+       }
+     }
+ 
++#if BUILDFLAG(IS_MAC)
++    // ArcMod: a WebKit player's layer (a video hole) has nothing to composite;
++    // put it beneath the composited frame, which gets a hole punched in it.
++    if (quad->material == DrawQuad::Material::kVideoHole) {
++      force_quad_to_overlay = true;
++    }
++#endif
++
+     if (force_quad_to_overlay) {
+       if (!PutQuadInSeparateOverlay(it, resource_provider, render_pass,
+                                     display_rect, quad, protected_video_type,
+@@ -609,6 +629,134 @@ void CALayerOverlayProcessor::PutForcedOverlayContentIntoUnderlays(
+     ca_layer_overlays->clear();
+ }
+ 
++// static
++bool CALayerOverlayProcessor::HasNestedVideoHole(
++    const AggregatedRenderPassList& render_passes) {
++  for (const auto& pass : render_passes) {
++    if (pass.get() == render_passes.back().get()) {
++      continue;
++    }
++    for (const DrawQuad* quad : pass->quad_list) {
++      if (quad->material == DrawQuad::Material::kVideoHole) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
++void CALayerOverlayProcessor::PutNestedVideoHolesIntoUnderlays(
++    const DisplayResourceProvider* resource_provider,
++    AggregatedRenderPassList* render_passes,
++    OverlayCandidateList* ca_layer_overlays) const {
++  AggregatedRenderPass* root = render_passes->back().get();
++  // One hole at a time: inserting into the root's quads invalidates
++  // pointers into them. Each hole handled is replaced, so this ends.
++  for (int handled = 0; handled < 8; ++handled) {
++    // The pass each render pass quad is in, by the pass it draws.
++    base::flat_map<AggregatedRenderPassId,
++                   std::pair<AggregatedRenderPass*, const DrawQuad*>>
++        drawn_in;
++    AggregatedRenderPass* hole_pass = nullptr;
++    QuadList::Iterator hole_it;
++    for (const auto& pass : *render_passes) {
++      for (auto it = pass->quad_list.begin(); it != pass->quad_list.end();
++           ++it) {
++        if (it->material == DrawQuad::Material::kAggregatedRenderPass) {
++          drawn_in[AggregatedRenderPassDrawQuad::MaterialCast(*it)
++                       ->render_pass_id] = {pass.get(), *it};
++        } else if (it->material == DrawQuad::Material::kVideoHole &&
++                   pass.get() != root && !hole_pass) {
++          hole_pass = pass.get();
++          hole_it = it;
++        }
++      }
++    }
++    if (!hole_pass) {
++      return;
++    }
++    // The root's quad that draws the hole's pass, through any passes between.
++    const DrawQuad* root_quad = nullptr;
++    AggregatedRenderPassId id = hole_pass->id;
++    for (int depth = 0; depth < 16 && !root_quad; ++depth) {
++      auto found = drawn_in.find(id);
++      if (found == drawn_in.end()) {
++        break;
++      }
++      if (found->second.first == root) {
++        root_quad = found->second.second;
++      }
++      id = found->second.first->id;
++    }
++
++    const DrawQuad* hole = *hole_it;
++    CALayerOverlayProcessorInternal processor;
++    OverlayCandidate ca_layer;
++    bool skip = false;
++    bool render_pass_draw_quad = false;
++    int yuv_draw_quad_count = 0;
++    bool usable = root_quad &&
++                  processor.FromDrawQuad(resource_provider,
++                                         gfx::RectF(root->output_rect), hole,
++                                         &ca_layer, &skip,
++                                         &render_pass_draw_quad,
++                                         yuv_draw_quad_count) ==
++                      gfx::kCALayerSuccess &&
++                  !skip;
++
++    // In the root's space: the quad's transform, then its pass's; clipped to
++    // the pass's output and the quad's own clip.
++    gfx::Transform quad_to_root =
++        hole->shared_quad_state->quad_to_target_transform;
++    quad_to_root.PostConcat(hole_pass->transform_to_root_target);
++    gfx::Rect clip =
++        hole_pass->transform_to_root_target.MapRect(hole_pass->output_rect);
++    if (hole->shared_quad_state->clip_rect) {
++      clip.Intersect(hole_pass->transform_to_root_target.MapRect(
++          *hole->shared_quad_state->clip_rect));
++    }
++    const gfx::Rect rect = hole->rect;
++    const gfx::Rect visible_rect = hole->visible_rect;
++
++    // Punch it out of its pass (also when it can't be shown: a hole draws
++    // nothing anyway).
++    hole_pass->ReplaceExistingQuadWithHolePunch(hole_it);
++    if (!usable) {
++      continue;
++    }
++    ca_layer.transform = quad_to_root;
++    ca_layer.clip_rect = clip;
++    // Rounded corners are in the pass's space; the clip is what's kept.
++    ca_layer.rounded_corners = gfx::RRectF();
++
++    // Clear the root beneath the quad that draws the pass.
++    auto root_it = root->quad_list.begin();
++    while (root_it != root->quad_list.end() && *root_it != root_quad) {
++      ++root_it;
++    }
++    if (root_it == root->quad_list.end()) {
++      continue;
++    }
++    SharedQuadState* clear_state =
++        root->shared_quad_state_list.AllocateAndCopyFrom(
++            root_quad->shared_quad_state.get());
++    clear_state->quad_to_target_transform = quad_to_root;
++    clear_state->clip_rect = clip;
++    clear_state->mask_filter_info = gfx::MaskFilterInfo();
++    clear_state->opacity = 1.f;
++    clear_state->blend_mode = SkBlendMode::kClear;
++    clear_state->are_contents_opaque = false;
++    auto clear_it =
++        root->quad_list.InsertAfterAndInvalidateAllPointers<SolidColorDrawQuad>(
++            root_it, 1);
++    static_cast<SolidColorDrawQuad*>(*clear_it)->SetNew(
++        clear_state, rect, visible_rect, SkColors::kTransparent,
++        /*anti_aliasing_off=*/true);
++
++    ca_layer_overlays->push_back(ca_layer);
++  }
++}
++
+ bool CALayerOverlayProcessor::ProcessForCALayerOverlays(
+     AggregatedRenderPass* render_pass,
+     const DisplayResourceProvider* resource_provider,
+diff --git a/components/viz/service/display/ca_layer_overlay.h b/components/viz/service/display/ca_layer_overlay.h
+index 40655adbfe..fa3d052004 100644
+--- a/components/viz/service/display/ca_layer_overlay.h
++++ b/components/viz/service/display/ca_layer_overlay.h
+@@ -42,6 +42,18 @@ class VIZ_SERVICE_EXPORT CALayerOverlayProcessor {
+       QuadList* quad_list,
+       OverlayCandidateList* ca_layer_overlays) const;
+ 
++  // ArcMod: video holes (WebKit players, //arc/third_party/compass/media/webkit) in render
++  // passes other than the root, as when a page puts its video inside an
++  // effect. Each becomes an underlay in the root's space: its quad is
++  // punched out of its pass, and the root is cleared where it is, just
++  // beneath the quad that draws that pass, so the page's own content above
++  // the video still draws above it.
++  static bool HasNestedVideoHole(const AggregatedRenderPassList& render_passes);
++  void PutNestedVideoHolesIntoUnderlays(
++      const DisplayResourceProvider* resource_provider,
++      AggregatedRenderPassList* render_passes,
++      OverlayCandidateList* ca_layer_overlays) const;
++
+   // Returns true if all quads in the root render pass have been replaced by
+   // CALayerOverlays. Virtual for testing.
+   virtual bool ProcessForCALayerOverlays(
+diff --git a/components/viz/service/display/direct_renderer.cc b/components/viz/service/display/direct_renderer.cc
+index bd8c6bad57..042e36a296 100644
+--- a/components/viz/service/display/direct_renderer.cc
++++ b/components/viz/service/display/direct_renderer.cc
+@@ -266,10 +266,28 @@ void DirectRenderer::DrawFrame(
+ 
+   gfx::ColorSpace frame_color_space =
+       RenderPassColorSpace(current_frame()->root_render_pass);
++  bool root_needs_alpha =
++      current_frame()->root_render_pass->has_transparent_background;
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: a video hole (a WebKit player's layer, //arc/third_party/compass/media/webkit)
++  // that can't be a CA overlay goes beneath the frame, which then needs alpha
++  // for the hole punched in it to show it. The hole may be in any pass (a
++  // page's video inside an effect).
++  for (const auto& pass : *render_passes_in_draw_order) {
++    for (const DrawQuad* quad : pass->quad_list) {
++      if (root_needs_alpha) {
++        break;
++      }
++      if (quad->material == DrawQuad::Material::kVideoHole) {
++        root_needs_alpha = true;
++      }
++    }
++  }
++#endif
+   SharedImageFormat frame_si_format =
+       current_frame()->display_color_spaces.GetOutputFormat(
+           current_frame()->root_render_pass->content_color_usage,
+-          current_frame()->root_render_pass->has_transparent_background);
++          root_needs_alpha);
+ #if BUILDFLAG(IS_WIN)
+   bool has_primary_plane = false;
+ #endif
+@@ -296,8 +314,7 @@ void DirectRenderer::DrawFrame(
+                 current_frame()->display_color_spaces.SupportsHDR() &&
+                 render_passes_in_draw_order->back()->content_color_usage ==
+                     gfx::ContentColorUsage::kHDR,
+-            .is_opaque = !render_passes_in_draw_order->back()
+-                              ->has_transparent_background,
++            .is_opaque = !root_needs_alpha,
+             .si_format = frame_si_format,
+             .color_space = frame_color_space,
+ #if BUILDFLAG(IS_OZONE)
+diff --git a/components/viz/service/display/overlay_candidate.h b/components/viz/service/display/overlay_candidate.h
+index de5126452e..433aaba55c 100644
+--- a/components/viz/service/display/overlay_candidate.h
++++ b/components/viz/service/display/overlay_candidate.h
+@@ -11,6 +11,7 @@
+ 
+ #include "base/containers/flat_map.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/unguessable_token.h"
+ #include "build/build_config.h"
+ #include "components/viz/common/quads/aggregated_render_pass.h"
+ #include "components/viz/common/quads/texture_draw_quad.h"
+@@ -271,6 +272,13 @@ class VIZ_SERVICE_EXPORT OverlayCandidate {
+   // |tracking_id|.
+   TrackingId tracking_id = kDefaultTrackingId;
+ 
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: for a video-hole quad, its overlay plane id; the CA renderer
++  // hosts the CoreAnimation context registered for it (a WebKit player's layer,
++  // //arc/third_party/compass/ui/external_layer).
++  std::optional<base::UnguessableToken> external_layer_id;
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+   // If set, must be unique within a frame.
+   gfx::OverlayLayerId layer_id;
+diff --git a/components/viz/service/display/overlay_processor_mac.cc b/components/viz/service/display/overlay_processor_mac.cc
+index ef06b5f547..6b31116dde 100644
+--- a/components/viz/service/display/overlay_processor_mac.cc
++++ b/components/viz/service/display/overlay_processor_mac.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "components/viz/service/display/ca_layer_overlay.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "components/viz/common/quads/solid_color_draw_quad.h"
+@@ -56,9 +57,15 @@ void OverlayProcessorMac::ProcessForOverlays(
+ 
+   // First, try to use ProcessForCALayerOverlays to replace all DrawQuads in
+   // |render_pass->quad_list| with CALayerOverlays in |candidates|.
+-  bool success = ca_layer_overlay_processor_->ProcessForCALayerOverlays(
+-      render_pass, resource_provider, gfx::RectF(render_pass->output_rect),
+-      candidates);
++  // ArcMod: a WebKit player's video hole inside an effect's render pass
++  // can only be shown as an underlay (//arc/third_party/compass/media/webkit).
++  const bool nested_video_hole =
++      CALayerOverlayProcessor::HasNestedVideoHole(*render_passes);
++  bool success =
++      !nested_video_hole &&
++      ca_layer_overlay_processor_->ProcessForCALayerOverlays(
++          render_pass, resource_provider, gfx::RectF(render_pass->output_rect),
++          candidates);
+   if (success) {
+     // Set |ca_overlay_damage_rect_| to be everything, so that the next
+     // composite that we draw to the output surface will do a full re-draw.
+@@ -70,6 +77,10 @@ void OverlayProcessorMac::ProcessForOverlays(
+     // drawing the root RenderPass, we set |damage_rect| to be empty.
+     *damage_rect = gfx::Rect();
+   } else {
++    if (nested_video_hole) {
++      ca_layer_overlay_processor_->PutNestedVideoHolesIntoUnderlays(
++          resource_provider, render_passes, candidates);
++    }
+     ca_layer_overlay_processor_->PutForcedOverlayContentIntoUnderlays(
+         resource_provider, render_pass, gfx::RectF(render_pass->output_rect),
+         &render_pass->quad_list, candidates);
+diff --git a/components/viz/service/display_embedder/output_presenter_gl.cc b/components/viz/service/display_embedder/output_presenter_gl.cc
+index dd25b7f5f3..1791e9239b 100644
+--- a/components/viz/service/display_embedder/output_presenter_gl.cc
++++ b/components/viz/service/display_embedder/output_presenter_gl.cc
+@@ -166,8 +166,7 @@ void OutputPresenterGL::ScheduleOverlayPlane(
+     filters.push_back(
+         std::move(*overlay_plane_candidate.backdrop_filter_params));
+   }
+-  presenter_->ScheduleCALayer(
+-      ui::CARendererLayerParams(
++  ui::CARendererLayerParams ca_layer_params(
+           overlay_plane_candidate.clip_rect.has_value(),
+           overlay_plane_candidate.clip_rect.value_or(gfx::Rect()),
+           overlay_plane_candidate.rounded_corners,
+@@ -181,8 +180,13 @@ void OutputPresenterGL::ScheduleOverlayPlane(
+           overlay_plane_candidate.hdr_metadata,
+           overlay_plane_candidate.protected_video_type,
+           overlay_plane_candidate.is_render_pass_draw_quad, std::move(filters),
+-          overlay_plane_candidate.backdrop_filter_bounds),
+-      std::move(backpressure_fences));
++          overlay_plane_candidate.backdrop_filter_bounds);
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: a WebKit player's layer for a video hole
++  // (//arc/third_party/compass/ui/external_layer).
++  ca_layer_params.external_layer_id = overlay_plane_candidate.external_layer_id;
++#endif
++  presenter_->ScheduleCALayer(ca_layer_params, std::move(backpressure_fences));
+ 
+ #endif
+ }
+diff --git a/ui/accelerated_widget_mac/BUILD.gn b/ui/accelerated_widget_mac/BUILD.gn
+index 4b8ab883cf..5eeedc82e6 100644
+--- a/ui/accelerated_widget_mac/BUILD.gn
++++ b/ui/accelerated_widget_mac/BUILD.gn
+@@ -75,6 +75,7 @@ component("accelerated_widget_mac") {
+   deps = [
+     "//base",
+     "//build:ios_buildflags",
++    "//arc/third_party/compass/ui/external_layer",  # ArcMod: WebKit player layers.
+     "//components/metal_util",
+     "//media",
+     "//skia",
+diff --git a/ui/accelerated_widget_mac/ca_renderer_layer_tree.h b/ui/accelerated_widget_mac/ca_renderer_layer_tree.h
+index 9934e14854..48308eb414 100644
+--- a/ui/accelerated_widget_mac/ca_renderer_layer_tree.h
++++ b/ui/accelerated_widget_mac/ca_renderer_layer_tree.h
+@@ -47,6 +47,10 @@ enum class CALayerType {
+   kHDRCopier,
+   // A CABackdropLayer with CAFilter backdrop filters.
+   kBackdropFilter,
++  // ArcMod: a CALayerHost showing a CoreAnimation context from another
++  // process (a WebKit player, //arc/third_party/compass/ui/external_layer), wrapped in a
++  // CALayer.
++  kExternal,
+ };
+ 
+ // The CARendererLayerTree will construct a hierarchy of CALayers from a linear
+@@ -296,6 +300,11 @@ class ACCELERATED_WIDGET_MAC_EXPORT CARendererLayerTree {
+     CALayer* __strong ca_layer_;
+     CAShapeLayer* __strong backdrop_mask_ca_layer_;
+ 
++    // ArcMod: for kExternal, the context to host and the CALayerHost (a
++    // sublayer of `ca_layer_`).
++    std::optional<uint32_t> external_context_id_;
++    CALayer* __strong external_host_;
++
+     // If this layer's contents can be represented as an
+     // AVSampleBufferDisplayLayer, then |ca_layer| will point to |av_layer|.
+     AVSampleBufferDisplayLayer* __strong av_layer_;
+diff --git a/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm b/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
+index fe1df19546..c93fa54873 100644
+--- a/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
++++ b/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
+@@ -4,6 +4,11 @@
+ 
+ #include "ui/accelerated_widget_mac/ca_renderer_layer_tree.h"
+ 
++#include "build/build_config.h"
++#include "arc/third_party/compass/ui/external_layer/external_layer_constants.h"
++#include "arc/third_party/compass/ui/external_layer/external_layer_registry.h"
++#include "ui/base/cocoa/remote_layer_api.h"
++
+ #import <AVFoundation/AVFoundation.h>
+ #include <CoreGraphics/CoreGraphics.h>
+ #include <CoreMedia/CoreMedia.h>
+@@ -1076,6 +1081,18 @@ void CARendererLayerTree::TransformLayer::AddContentLayer(
+     content_layers_.emplace_back(this, params.backdrop_filters, bounds);
+   }
+   content_layers_.emplace_back(this, params);
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: a video hole whose player layer the browser registered.
++  if (params.external_layer_id) {
++    if (std::optional<uint32_t> context_id =
++            compass::ExternalLayerRegistry::Get().Lookup(
++                *params.external_layer_id)) {
++      ContentLayer& layer = content_layers_.back();
++      layer.type_ = CALayerType::kExternal;
++      layer.external_context_id_ = context_id;
++    }
++  }
++#endif
+ }
+ 
+ void CARendererLayerTree::RootLayer::CommitToCA(CALayer* superlayer,
+@@ -1273,6 +1290,14 @@ void CARendererLayerTree::ContentLayer::CommitToCA(
+     std::swap(ca_layer_, old_layer_->ca_layer_);
+     std::swap(av_layer_, old_layer_->av_layer_);
+     std::swap(backdrop_mask_ca_layer_, old_layer_->backdrop_mask_ca_layer_);
++    std::swap(external_host_, old_layer_->external_host_);
++#if BUILDFLAG(IS_MAC)
++    if (type_ == CALayerType::kExternal &&
++        old_layer_->external_context_id_ != external_context_id_) {
++      static_cast<CALayerHost*>(external_host_).contextId =
++          *external_context_id_;
++    }
++#endif
+     update_contents =
+         old_layer_->io_surface_ != io_surface_ ||
+         old_layer_->io_surface_color_space_ != io_surface_color_space_ ||
+@@ -1327,6 +1352,17 @@ void CARendererLayerTree::ContentLayer::CommitToCA(
+       case CALayerType::kDefault:
+         ca_layer_ = [[CALayer alloc] init];
+         break;
++      case CALayerType::kExternal: {
++        ca_layer_ = [[CALayer alloc] init];
++#if BUILDFLAG(IS_MAC)
++        CALayerHost* host = [[CALayerHost alloc] init];
++        host.contextId = *external_context_id_;
++        host.anchorPoint = CGPointZero;
++        [ca_layer_ addSublayer:host];
++        external_host_ = host;
++#endif
++        break;
++      }
+     }
+     ca_layer_.anchorPoint = CGPointZero;
+   }
+@@ -1354,6 +1390,12 @@ void CARendererLayerTree::ContentLayer::CommitToCA(
+     dip_rect.Scale(1 / tree()->scale_factor_);
+     ca_layer_.position = CGPointMake(dip_rect.x(), dip_rect.y());
+     ca_layer_.bounds = CGRectMake(0, 0, dip_rect.width(), dip_rect.height());
++    if (type_ == CALayerType::kExternal && external_host_) {
++      // The external context keeps a fixed size; scale it to this rect.
++      external_host_.transform = CATransform3DMakeScale(
++          dip_rect.width() / compass::kExternalLayerWidth,
++          dip_rect.height() / compass::kExternalLayerHeight, 1);
++    }
+   }
+ 
+   if (type_ == CALayerType::kBackdropFilter) {
+@@ -1436,6 +1478,9 @@ void CARendererLayerTree::ContentLayer::CommitContentsToCA(
+         break;
+       case CALayerType::kBackdropFilter:
+         NOTREACHED();
++      case CALayerType::kExternal:
++        // ArcMod: the hosted context draws itself.
++        return;
+     }
+ 
+     if (UseCALayerContentsHeadroom()) {
+@@ -1544,6 +1589,10 @@ void CARendererLayerTree::ContentLayer::CommitDebugBordersToCA(
+         // Blue represents a copied HDR layer.
+         blue = 1.0;
+         break;
++      case CALayerType::kExternal:
++        // Magenta: Compass's external (AVPlayer) layer.
++        red = blue = 1.0;
++        break;
+       case CALayerType::kVideo:
+         if (gfx::IOSurfacePixelFormatMaxBitsPerComponent(pixel_format) <= 8) {
+           // Yellow is <= 8-bit AVSampleBufferDisplayLayer.
+diff --git a/ui/gl/ca_renderer_layer_params.h b/ui/gl/ca_renderer_layer_params.h
+index 8d444b4658..f2f6046bce 100644
+--- a/ui/gl/ca_renderer_layer_params.h
++++ b/ui/gl/ca_renderer_layer_params.h
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/unguessable_token.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/gfx/color_space.h"
+ #include "ui/gfx/geometry/point.h"
+@@ -89,6 +90,9 @@ struct GL_EXPORT CARendererLayerParams {
+   // Clip bounds in RenderPass local space. Must be representable via native
+   // CALayer cornerRadius + maskedCorners. If std::nullopt, defaults to `rect`.
+   std::optional<gfx::RRectF> backdrop_filter_bounds;
++  // ArcMod: host the CoreAnimation context registered for this overlay plane
++  // id instead of drawing contents (//arc/third_party/compass/ui/external_layer).
++  std::optional<base::UnguessableToken> external_layer_id;
+ };
+ 
+ }  // namespace ui

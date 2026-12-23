@@ -1,0 +1,122 @@
+// Copyright 2026 The Compass Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef ARC_THIRD_PARTY_COMPASS_MEDIA_WEBKIT_BROWSER_WEBKIT_PLAYER_IMPL_H_
+#define ARC_THIRD_PARTY_COMPASS_MEDIA_WEBKIT_BROWSER_WEBKIT_PLAYER_IMPL_H_
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/unguessable_token.h"
+#include "base/values.h"
+#include "arc/third_party/compass/media/webkit/browser/webkit_player_page.h"
+#include "arc/third_party/compass/media/webkit/public/mojom/webkit_player.mojom.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "mojo/public/cpp/base/big_buffer.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/remote.h"
+
+namespace compass::webkit {
+
+// One WebKit player: the page's MediaSource
+// and video element in a WebKitPlayerPage, its own or its CDM's. UI thread
+// only.
+// The tab's audio state applies to WebKit's sound, which doesn't go through
+// Chromium's audio service: the tab shows it's playing audio while the
+// player is audible (WebContents::MarkAudible(), as for Media Foundation's
+// renderer on Windows), and muting the tab mutes it.
+class WebKitPlayerImpl : public mojom::WebKitPlayer,
+                         public WebKitPlayerPage::Client,
+                         public content::WebContentsObserver {
+ public:
+  // Takes over `page`: a player the page still has (the element's previous
+  // one, on its way out) stops driving it, and the page's video gets a new
+  // MediaSource, and the MediaKeys of FairPlay CDM `cdm_id` if given.
+  WebKitPlayerImpl(scoped_refptr<WebKitPlayerPage> page,
+                   mojo::PendingReceiver<mojom::WebKitPlayer> receiver,
+                   mojo::PendingRemote<mojom::WebKitPlayerClient> client,
+                   const std::optional<base::UnguessableToken>& cdm_id,
+                   content::WebContents* web_contents,
+                   base::OnceClosure on_disconnect,
+                   base::OnceClosure on_failed);
+  WebKitPlayerImpl(const WebKitPlayerImpl&) = delete;
+  WebKitPlayerImpl& operator=(const WebKitPlayerImpl&) = delete;
+  ~WebKitPlayerImpl() override;
+
+  const base::UnguessableToken& overlay_plane_id() const {
+    return overlay_plane_id_;
+  }
+  uint32_t ca_context_id() const { return page_->ca_context_id(); }
+
+  // mojom::WebKitPlayer:
+  void AddSourceBuffer(const std::string& id,
+                       const std::string& content_type,
+                       const std::string& codecs) override;
+  void RemoveSourceBuffer(const std::string& id) override;
+  void Append(const std::string& id,
+              mojo_base::BigBuffer data,
+              base::TimeDelta append_window_start,
+              base::TimeDelta append_window_end,
+              base::TimeDelta timestamp_offset) override;
+  void ResetParserState(const std::string& id) override;
+  void Remove(const std::string& id,
+              base::TimeDelta start,
+              base::TimeDelta end) override;
+  void ChangeType(const std::string& id,
+                  const std::string& content_type,
+                  const std::string& codecs) override;
+  void SetSequenceMode(const std::string& id, bool sequence_mode) override;
+  void SetGroupStartTimestamp(const std::string& id,
+                              base::TimeDelta timestamp) override;
+  void SetDuration(double duration) override;
+  void MarkEndOfStream(bool error) override;
+  void UnmarkEndOfStream() override;
+  void SetRate(double rate) override;
+  void Seek(base::TimeDelta time, SeekCallback callback) override;
+  void SetVolume(float volume) override;
+  void SetCdm(const base::UnguessableToken& cdm_id) override;
+
+  // WebKitPlayerPage::Client:
+  void OnPageMessage(const std::string& op,
+                     const base::DictValue& message) override;
+  void OnPageGone() override;
+
+  // content::WebContentsObserver:
+  void DidUpdateAudioMutingState(bool muted) override;
+  void WebContentsDestroyed() override;
+
+ private:
+  // Whether the page is still this player's (a newer player took it over).
+  bool HasPage() const { return page_->player() == this; }
+  void SetAudible(bool audible);
+  void Fail(const std::string& message);
+  void Relay(base::DictValue message) {
+    if (HasPage()) {
+      page_->Relay(std::move(message));
+    }
+  }
+
+  scoped_refptr<WebKitPlayerPage> page_;
+  mojo::Receiver<mojom::WebKitPlayer> receiver_;
+  mojo::Remote<mojom::WebKitPlayerClient> client_;
+  const base::UnguessableToken overlay_plane_id_ =
+      base::UnguessableToken::Create();
+
+  base::OnceClosure on_failed_;
+  int next_seek_ = 0;
+  std::map<int, SeekCallback> seeks_;
+  // Whether the player told the tab it's audible (AudibleTab).
+  bool audible_ = false;
+};
+
+}  // namespace compass::webkit
+
+#endif  // ARC_THIRD_PARTY_COMPASS_MEDIA_WEBKIT_BROWSER_WEBKIT_PLAYER_IMPL_H_

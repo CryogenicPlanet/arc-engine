@@ -1,0 +1,33 @@
+# Copyright 2026 The Compass Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# GPU process: overlay plane id -> CoreAnimation context of a layer drawn by
+# another process (a WebKit player). A component so that
+# ui/accelerated_widget_mac and the GPU client share one instance in
+# component builds.
+component("external_layer") {
+  output_name = "compass_external_layer"
+  sources = [
+    "external_layer_constants.h",
+    "external_layer_registry.cc",
+    "external_layer_registry.h",
+  ]
+  defines = [ "IS_COMPASS_EXTERNAL_LAYER_IMPL" ]
+  public_deps = [ "//base" ]
+}
+
+# The compass.mojom.ExternalLayerRegistry receiver the GPU process exposes to
+# the browser (chrome/gpu/browser_exposed_gpu_interfaces.cc).
+source_set("gpu_binder") {
+  sources = [
+    "external_layer_registry_impl.cc",
+    "external_layer_registry_impl.h",
+  ]
+  deps = [
+    ":external_layer",
+    "//base",
+    "//arc/third_party/compass/ui/external_layer/mojom",
+    "//mojo/public/cpp/bindings",
+  ]
+}
