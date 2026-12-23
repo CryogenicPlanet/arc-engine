@@ -174,6 +174,9 @@ bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterfa
 base::AutoReset<bool> AppSelectsTab();
 // Lets the app decide where links open. Only for a browser hosted by the app.
 void InstallLinkOpening();
+// Lets the app decide about navigations, and marks the tabs that agents make. Before any page exists: an agent can make
+// the first one.
+void InstallNavigationPolicy();
 }
 
 // The app's ArcBrowserApplicationDelegate (ADKApplication), weak; nil before -[ArcBrowserApplication init:].
