@@ -13,6 +13,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
+#include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -145,9 +146,6 @@ class ClearSiteDataReloader : public content::BrowsingDataRemover::Observer {
   base::WeakPtr<content::WebContents> contents_;
   base::ScopedObservation<content::BrowsingDataRemover, content::BrowsingDataRemover::Observer> observation_{this};
 };
-
-// The native global latch read by -consumeExternalProtocolLaunchPermission.
-constinit bool g_external_protocol_launch_latch = false;
 
 NSError* PageError(NSInteger code, NSString* reason) {
   return [NSError errorWithDomain:@"company.thebrowser.Arc"
@@ -304,12 +302,9 @@ BrowserWindowInterface* BrowserFor(content::WebContents* contents) {
 }
 
 - (BOOL)consumeExternalProtocolLaunchPermission {
-  if (![self webContents]) { return NO; }
-  const bool previous = g_external_protocol_launch_latch;
-  if (!previous) {
-    g_external_protocol_launch_latch = true;
-  }
-  return !previous;
+  // One permission for the whole app, shared with Chromium's own dialog, as in Arc's engine. The person's next click or
+  // key press gives it back.
+  return [self webContents] && ExternalProtocolHandler::ConsumeLaunchPermission();
 }
 
 - (void)showBlockedPopups {

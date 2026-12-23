@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..93881b177d
+index 0000000000..ca8c656ee0
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,439 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -143,6 +143,13 @@ index 0000000000..93881b177d
 +    base::RepeatingCallback<void(content::NavigationThrottleRegistry&)>;
 +inline NavigationThrottleHook& GetNavigationThrottleHook() {
 +  static base::NoDestructor<NavigationThrottleHook> hook;
++  return *hook;
++}
++
++// A tab that an agent made over the debugging connection (Target.createTarget).
++using AgentTabCreatedHook = base::RepeatingCallback<void(content::WebContents*)>;
++inline AgentTabCreatedHook& GetAgentTabCreatedHook() {
++  static base::NoDestructor<AgentTabCreatedHook> hook;
 +  return *hook;
 +}
 +
@@ -812,6 +819,46 @@ index c630a63cf6..95341b3a8c 100644
    bool close_on_detach_;
    LifeStage life_stage_;
    DevToolsToggleAction action_on_load_;
+diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser/devtools/protocol/target_handler.cc
+index 179b933833..174308d34c 100644
+--- a/chrome/browser/devtools/protocol/target_handler.cc
++++ b/chrome/browser/devtools/protocol/target_handler.cc
+@@ -8,8 +8,10 @@
+ #include <string_view>
+ 
+ #include "base/notreached.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
+ #include "chrome/browser/devtools/devtools_browser_context_manager.h"
++#include "chrome/browser/profiles/profile_io_data.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -197,6 +199,14 @@ protocol::Response TargetHandler::CreateTarget(
+         "Creating a target with a local URL is not allowed");
+   }
+ 
++  // ArcMod: the tab isn't marked as an agent's before it exists, so its first
++  // address is checked here.
++  const auto& agent_tab_hook = arcmod::GetAgentTabCreatedHook();
++  if (!agent_tab_hook.is_null() && !ProfileIOData::IsHandledURL(inner_url)) {
++    return protocol::Response::ServerError(
++        "Opening another app from a new tab is not allowed");
++  }
++
+   create_new_window = !target_browser_interface;
+ 
+   const bool set_window_position = left || top || width || height;
+@@ -234,6 +244,9 @@ protocol::Response TargetHandler::CreateTarget(
+   if (!params.navigated_or_inserted_contents) {
+     return protocol::Response::ServerError("Failed to open a new tab");
+   }
++  if (!agent_tab_hook.is_null()) {
++    agent_tab_hook.Run(params.navigated_or_inserted_contents);
++  }
+ 
+   if (set_window_position) {
+     ui::BaseWindow* browser_window = params.browser->GetWindow();
 diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
 index d652fd1930..bd8f8240a7 100644
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
@@ -1192,6 +1239,64 @@ index 91501be296..c8ca9fa9ba 100644
    // Reject invalid URLs.
    if (!url.is_valid()) {
      return base::unexpected(
+diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
+index 289b835cd7..e81e432514 100644
+--- a/chrome/browser/external_protocol/external_protocol_handler.cc
++++ b/chrome/browser/external_protocol/external_protocol_handler.cc
+@@ -643,6 +643,13 @@ void ExternalProtocolHandler::PermitLaunchUrl() {
+   g_accept_requests = true;
+ }
+ 
++// static
++bool ExternalProtocolHandler::ConsumeLaunchPermission() {
++  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
++
++  return std::exchange(g_accept_requests, false);
++}
++
+ // static
+ void ExternalProtocolHandler::RecordHandleStateMetrics(bool checkbox_selected,
+                                                        BlockState block_state) {
+diff --git a/chrome/browser/external_protocol/external_protocol_handler.h b/chrome/browser/external_protocol/external_protocol_handler.h
+index 99921caca2..4a0c7c417d 100644
+--- a/chrome/browser/external_protocol/external_protocol_handler.h
++++ b/chrome/browser/external_protocol/external_protocol_handler.h
+@@ -164,6 +164,10 @@ class ExternalProtocolHandler {
+   // the state to false (not allowed).
+   static void PermitLaunchUrl();
+ 
++  // ArcMod: takes the permission that PermitLaunchUrl() gave, for a link that
++  // Arc's app asks about instead of LaunchUrl(). Returns false if it's gone.
++  static bool ConsumeLaunchPermission();
++
+   // Records an UMA metric for the external protocol HandleState selected, based
+   // on if the check box is selected / not and block / Dont block is picked.
+   static void RecordHandleStateMetrics(bool checkbox_selected,
+diff --git a/chrome/browser/external_protocol/external_protocol_observer.cc b/chrome/browser/external_protocol/external_protocol_observer.cc
+index 39b8f15791..e5e2ce0543 100644
+--- a/chrome/browser/external_protocol/external_protocol_observer.cc
++++ b/chrome/browser/external_protocol/external_protocol_observer.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/external_protocol/external_protocol_observer.h"
+ 
++#include "base/command_line.h"
+ #include "chrome/browser/external_protocol/external_protocol_handler.h"
+ 
+ using content::WebContents;
+@@ -15,6 +16,12 @@ ExternalProtocolObserver::~ExternalProtocolObserver() = default;
+ 
+ void ExternalProtocolObserver::DidGetUserInteraction(
+     const blink::WebInputEvent& event) {
++  // ArcMod: a click that an agent sends over the debugging connection isn't the
++  // user's.
++  if ((event.GetModifiers() & blink::WebInputEvent::kFromDebugger) &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    return;
++  }
+   // Ignore scroll events for allowing external protocol launch.
+   if (event.GetType() != blink::WebInputEvent::Type::kGestureScrollBegin)
+     ExternalProtocolHandler::PermitLaunchUrl();
 diff --git a/chrome/browser/media/webrtc/media_stream_focus_delegate.cc b/chrome/browser/media/webrtc/media_stream_focus_delegate.cc
 index 7acb4033ca..30ace187dc 100644
 --- a/chrome/browser/media/webrtc/media_stream_focus_delegate.cc
