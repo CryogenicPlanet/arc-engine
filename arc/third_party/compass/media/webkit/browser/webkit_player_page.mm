@@ -39,6 +39,13 @@ bool CallBoolSetter(id object, const char* name, BOOL value) {
   return true;
 }
 
+// Whether `object` has a private `-(BOOL)name`, and it says YES.
+bool CallBoolGetter(id object, const char* name) {
+  SEL selector = sel_registerName(name);
+  return [object respondsToSelector:selector] &&
+         reinterpret_cast<BOOL (*)(id, SEL)>(objc_msgSend)(object, selector);
+}
+
 // The hidden window the pages' WKWebViews live in. WebKit renders only
 // views in a window; with occlusion detection off it keeps rendering one
 // that's offscreen. Their layers are moved out to CAContexts anyway.
@@ -301,10 +308,14 @@ bool WebKitPlayerPage::Init(const std::optional<std::string>& data_store_id) {
   }
   config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
   // Chromium tells macOS what the tab plays, and handles the media keys. WebKit
-  // would add an entry of its own, which can become the active one.
-  if (!CallBoolSetter(
+  // would add an entry of its own, which can become the active one. macOS 15's
+  // can be told not to; in macOS 26's the setter does nothing.
+  CallBoolSetter(config.preferences,
+                 "_setRequiresPageVisibilityForVideoToBeNowPlayingForTesting:",
+                 YES);
+  if (!CallBoolGetter(
           config.preferences,
-          "_setRequiresPageVisibilityForVideoToBeNowPlayingForTesting:", YES)) {
+          "_requiresPageVisibilityForVideoToBeNowPlayingForTesting")) {
     LOG(WARNING) << "WebKit player: it shows up in Now Playing itself";
   }
   [config setURLSchemeHandler:p.bridge forURLScheme:kScheme];

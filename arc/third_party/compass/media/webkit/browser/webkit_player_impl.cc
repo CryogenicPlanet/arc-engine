@@ -87,7 +87,7 @@ void WebKitPlayerImpl::TakePage() {
     before->OnPageTaken();
   }
   if (on_playlist_) {
-    loading_ = base::TimeTicks::Now();
+    StartLoading();
     page_->OfferIn(kMayLoad);
   }
   if (volume_) {
@@ -97,9 +97,36 @@ void WebKitPlayerImpl::TakePage() {
   DidUpdateAudioMutingState(web_contents() && web_contents()->IsAudioMuted());
 }
 
+void WebKitPlayerImpl::StartLoading() {
+  loading_ = base::TimeTicks::Now();
+  load_timer_.Start(FROM_HERE, kMayLoad, this,
+                    &WebKitPlayerImpl::OnLoadingTooLong);
+}
+
+void WebKitPlayerImpl::OnLoadingTooLong() {
+  // One that is only for later may take its time.
+  if (!HasPage() || loading_.is_null() || rate_ == 0) {
+    return;
+  }
+  // Nor may it start after all, once its element has the error.
+  page_->Reset();
+  OnPlaylistError("it didn't load in time");
+  ReportPlaylistFailed();
+}
+
+void WebKitPlayerImpl::OnPlaylistError(const std::string& message) {
+  loading_ = base::TimeTicks();
+  erred_ = true;
+  SetAudible(false);
+  page_->OfferIn(base::TimeDelta());
+  client_->OnError(message);
+}
+
 bool WebKitPlayerImpl::IsBusy() const {
-  return HasPage() && !ended_ &&
-         (rate_ > 0 || !seeks_.empty() ||
+  // The seek back to where it was belongs to its loading, which has a limit.
+  const bool seeking = seeks_.size() > seeks_.count(resume_seek_);
+  return HasPage() && !ended_ && !erred_ &&
+         (rate_ > 0 || seeking ||
           (!loading_.is_null() &&
            base::TimeTicks::Now() - loading_ < kMayLoad) ||
           (!stopped_.is_null() &&
@@ -112,8 +139,11 @@ void WebKitPlayerImpl::OnPageTaken() {
   if (!on_playlist_) {
     return;
   }
-  if (ready_state_ && rate_ == 0) {
-    // Paused: it takes the page back when it plays.
+  if (erred_) {
+    // Its element knows.
+  } else if (ready_state_ && (rate_ == 0 || ended_)) {
+    // Paused, or at its end, where Chromium sets the rate to 0 a moment later:
+    // it takes the page back when it plays.
     SendPaused();
   } else {
     // It would never finish loading, or stop without a word.
@@ -133,6 +163,9 @@ void WebKitPlayerImpl::SendPaused() {
 }
 
 bool WebKitPlayerImpl::TakePageBack() {
+  if (erred_) {
+    return false;
+  }
   if (!ready_state_ || page_->is_gone()) {
     client_->OnError("another player took the page");
     return false;
@@ -308,7 +341,7 @@ void WebKitPlayerImpl::Fail(const std::string& message) {
 
 void WebKitPlayerImpl::OnPageMessage(const std::string& op,
                                      const base::DictValue& message) {
-  if (!HasPage()) {
+  if (!HasPage() || erred_) {
     return;
   }
   if (op == "state") {
@@ -388,9 +421,7 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
       Fail(text ? *text : "error");
       return;
     }
-    loading_ = base::TimeTicks();
-    page_->OfferIn(base::TimeDelta());
-    client_->OnError(text ? *text : "error");
+    OnPlaylistError(text ? *text : "error");
     if (!message.FindBool("network").value_or(false)) {
       ReportPlaylistFailed();
     }
@@ -491,6 +522,10 @@ void WebKitPlayerImpl::SetRate(double rate) {
   if (rate == 0 && rate_ > 0) {
     stopped_ = base::TimeTicks::Now();
     page_->OfferIn(kStaysBusy);
+  }
+  if (rate > 0 && rate_ == 0 && !loading_.is_null()) {
+    // It was loading for later; from now on someone waits for it.
+    StartLoading();
   }
   rate_ = rate;
   Relay(base::DictValue().Set("op", "rate").Set("rate", rate));

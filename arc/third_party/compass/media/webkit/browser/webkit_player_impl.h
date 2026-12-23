@@ -14,6 +14,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "arc/third_party/compass/media/webkit/browser/webkit_player_page.h"
@@ -119,6 +120,11 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   bool TakePageBack();
   // While it has no page, it's paused where it was, and can go on.
   void SendPaused();
+  void StartLoading();
+  // It should be playing, and never got there.
+  void OnLoadingTooLong();
+  // One track's error, for its element. The page is free for the next.
+  void OnPlaylistError(const std::string& message);
   void LoadCheckedPlaylist();
   void ReportPlaylistFailed();
   void SetAudible(bool audible);
@@ -155,9 +161,12 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   // What the element wants. Chromium also sets 0 for a moment around a seek.
   double rate_ = 0;
   bool ended_ = false;
+  // A playlist's element has its error, and nothing more comes from here.
+  bool erred_ = false;
   base::TimeTicks stopped_;
   // Since when a playlist loads; null once it can play or erred.
   base::TimeTicks loading_;
+  base::OneShotTimer load_timer_;
   // One that never gets there doesn't keep the page from the others.
   static constexpr base::TimeDelta kMayLoad = base::Seconds(30);
   static constexpr base::TimeDelta kStaysBusy = base::Seconds(1);
