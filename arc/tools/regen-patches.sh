@@ -11,7 +11,10 @@ E="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$E/chromium/src"
 [ "$(git -C "$SRC" rev-parse --show-toplevel)" = "$SRC" ] || { echo "not the real chromium/src checkout"; exit 1; }
 cd "$SRC"
+# DevTools' frontend is a Git repository of its own inside Chromium's, and its patch holds nothing else.
+FRONTEND=third_party/devtools-frontend/src; FRONTEND_PATCH=0011-devtools-frontend.patch
 changed=$(git status --porcelain | grep -v '^?? arc$' | awk '{print $2}' | grep -v '^arc$' || true)
+changed+=$'\n'$(git -C "$FRONTEND" status --porcelain | awk -v d="$FRONTEND/" '{print d $2}')
 assigned=$(grep -v '^#' "$E/patches/MANIFEST" | awk '{print $2}')
 missing=$(comm -23 <(echo "$changed" | sort -u) <(echo "$assigned" | sort -u) | grep -v '^$' || true)
 if [ -n "$missing" ]; then
@@ -19,7 +22,8 @@ if [ -n "$missing" ]; then
 fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-for patch in $(grep -v '^#' "$E/patches/MANIFEST" | awk '{print $1}' | sort -u); do
+git -C "$FRONTEND" diff --no-ext-diff --src-prefix="a/$FRONTEND/" --dst-prefix="b/$FRONTEND/" > "$tmp/$FRONTEND_PATCH"
+for patch in $(grep -v '^#' "$E/patches/MANIFEST" | awk '{print $1}' | sort -u | grep -vx "$FRONTEND_PATCH"); do
   files=$(grep -v '^#' "$E/patches/MANIFEST" | awk -v p="$patch" '$1==p {print $2}')
   for f in $files; do git ls-files --error-unmatch "$f" >/dev/null 2>&1 || git add -N "$f"; done
   git diff --no-ext-diff -- $files > "$tmp/$patch"

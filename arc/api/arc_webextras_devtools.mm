@@ -12,16 +12,16 @@
 #include "base/supports_user_data.h"
 #include "net/base/auth.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
-#include "chrome/browser/devtools/devtools_settings.h"
+#include "chrome/browser/devtools/devtools_dock_side.h"
 #include "chrome/browser/devtools/devtools_toggle_action.h"
 #include "chrome/browser/devtools/devtools_ui_bindings.h"
 #include "chrome/browser/devtools/devtools_window.h"
-#include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "ui/gfx/geometry/rect.h"
 
 @protocol ArcDevToolsProtocolCommand
 - (NSString*)domain;
@@ -56,10 +56,8 @@ using SubscriptionNotification = void (^)(NSNumber*, NSString*, NSError*);
 @synthesize delegate = _delegate, owner = _owner;
 @end
 
-static NSUInteger DevToolsDisplayMode(content::WebContents* frontend, bool docked) {
-  if (!docked) { return 1; }
-  auto* profile = Profile::FromBrowserContext(frontend->GetBrowserContext());
-  switch (DevToolsSettings::GetDockSide(profile)) {
+static NSUInteger DevToolsDisplayMode(devtools::DockSide side) {
+  switch (side) {
     case devtools::DockSide::kLeft: return 2;
     case devtools::DockSide::kRight: return 3;
     case devtools::DockSide::kBottom: return 4;
@@ -97,7 +95,9 @@ static NSUInteger DevToolsInspectMode(const std::string& command) {
 }
 
 @interface NSObject (WebExtrasDevToolsInternal)
-- (void)didShowFrontend:(content::WebContents*)frontend docked:(BOOL)docked;
+- (void)didShowFrontend:(content::WebContents*)frontend side:(devtools::DockSide)side;
+- (void)didCreateToolbox:(content::WebContents*)toolbox;
+- (void)frontendNeedsFocus;
 @end
 
 namespace {
@@ -251,6 +251,7 @@ ARC_EXPORT @interface ArcWebContentsDevTools : NSObject {
   NSMutableDictionary<NSNumber*, NSDictionary*>* _subscriptions;
   int _nextConnection;
   ArcWebContents* _toolboxWebContents;
+  base::WeakPtr<content::WebContents> _toolbox;
   base::WeakPtr<content::WebContents> _frontend;
   std::unique_ptr<FrontendObserver> _frontendObserver;
   NSMutableArray<ProtocolNotification>* _panelQueries;
@@ -263,7 +264,7 @@ ARC_EXPORT @interface ArcWebContentsDevTools : NSObject {
 @property(nonatomic, readonly) ArcWebContents* toolboxWebContents;
 - (void)setDelegate:(id<WebExtrasDevToolsDelegate>)delegate;
 - (void)receiveMessage:(NSString*)message error:(NSError*)error __attribute__((objc_direct));
-- (void)didShowFrontend:(content::WebContents*)frontend docked:(BOOL)docked;
+- (void)didShowFrontend:(content::WebContents*)frontend side:(devtools::DockSide)side;
 - (void)didChangeInspectMode:(NSUInteger)mode;
 - (void)frontendClosed __attribute__((objc_direct));
 - (void)resetFrontendState __attribute__((objc_direct));
@@ -278,11 +279,13 @@ void FrontendClosed(ArcWebContentsDevTools* owner) { [owner frontendClosed]; }
 }  // namespace
 
 namespace arc {
-bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
+// arc_web_contents.mm
+bool AppKnowsPage(content::WebContents* contents);
+void ShowDevToolsToolbox(content::WebContents* contents, content::WebContents* toolbox);
+void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect& bounds);
 }  // namespace arc
 
 @implementation ArcWebContentsDevTools
-@synthesize toolboxWebContents = _toolboxWebContents;
 - (instancetype)initWithArcWebContents:(ArcWebContents*)owner {
   if ((self = [super init])) {
     _owner = owner;
@@ -293,15 +296,27 @@ bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
       contents->SetUserData(&kDevToolsBindingKey, std::make_unique<DevToolsBinding>(self));
     }
     arcmod::GetDevToolsShowHook() = base::BindRepeating(
-        [](content::WebContents* inspected, content::WebContents* frontend, bool docked) {
+        [](content::WebContents* inspected, content::WebContents* frontend, devtools::DockSide side) {
           // A service worker has no page, so Arc has nowhere to show DevTools; Chrome opens its own window.
           if (!inspected) { return false; }
           id tools = ToolsForContents(inspected);
           // A page in a window Chrome draws, such as an extension's pop-up window, isn't Arc's: Chrome shows it.
           if (!tools) { return arc::AppKnowsPage(inspected); }
-          [tools didShowFrontend:frontend docked:docked];
+          [tools didShowFrontend:frontend side:side];
           return true;
         });
+    arcmod::GetDevToolsPlacedByAppHook() = base::BindRepeating([](content::WebContents* inspected) {
+      return ToolsForContents(inspected) || arc::AppKnowsPage(inspected);
+    });
+    arcmod::GetDevToolsToolboxHook() = base::BindRepeating(
+        [](content::WebContents* inspected, content::WebContents* toolbox) {
+          if (!inspected) { return; }
+          [ToolsForContents(inspected) didCreateToolbox:toolbox];
+          arc::ShowDevToolsToolbox(inspected, toolbox);
+        });
+    arcmod::GetDevToolsPageBoundsHook() = base::BindRepeating(&arc::PlacePageInDevToolsToolbox);
+    arcmod::GetDevToolsFocusHook() = base::BindRepeating(
+        [](content::WebContents* inspected) { [ToolsForContents(inspected) frontendNeedsFocus]; });
     arcmod::GetDevToolsInspectModeHook() = base::BindRepeating(
         [](content::WebContents* frontend, const std::string& command) {
           [ToolsForContents(frontend) didChangeInspectMode:DevToolsInspectMode(command)];
@@ -322,14 +337,23 @@ bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
 - (ArcWebContents*)webContents {
   return _frontend ? [ArcWebContents wrapperForWebContents:_frontend.get()] : nil;
 }
-- (ArcWebContents*)toolboxWebContents { return _toolboxWebContents; }
-- (void)didShowFrontend:(content::WebContents*)frontend docked:(BOOL)docked {
-  const NSUInteger mode = DevToolsDisplayMode(frontend, docked);
+// The page that shows device mode, while DevToolsWindow has one.
+- (ArcWebContents*)toolboxWebContents {
+  if ([_toolboxWebContents webContents] != _toolbox.get()) { _toolboxWebContents = nil; }
+  if (_toolbox && !_toolboxWebContents) { _toolboxWebContents = [ArcWebContents wrapperForWebContents:_toolbox.get()]; }
+  return _toolboxWebContents;
+}
+- (void)didCreateToolbox:(content::WebContents*)toolbox { _toolbox = toolbox->GetWeakPtr(); }
+- (void)didShowFrontend:(content::WebContents*)frontend side:(devtools::DockSide)side {
+  const NSUInteger mode = DevToolsDisplayMode(side);
   _opening = NO;
   _shown = YES;
-  _frontend = frontend->GetWeakPtr();
-  frontend->SetUserData(&kDevToolsBindingKey, std::make_unique<DevToolsBinding>(self));
-  _frontendObserver = std::make_unique<FrontendObserver>(frontend, self);
+  // Not again when DevTools moves to another side: DevTools opened on this frontend may have its own service by now.
+  if (_frontend.get() != frontend) {
+    _frontend = frontend->GetWeakPtr();
+    frontend->SetUserData(&kDevToolsBindingKey, std::make_unique<DevToolsBinding>(self));
+    _frontendObserver = std::make_unique<FrontendObserver>(frontend, self);
+  }
   if (_requestedPanel) {
     if (auto* bindings = DevToolsUIBindings::ForWebContents(frontend)) {
       bindings->CallClientMethod("DevToolsAPI", "showPanel", base::Value(ArcUTF8(_requestedPanel)));
@@ -342,6 +366,18 @@ bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
   auto* contents = [_owner webContents];
   PostDevToolsDisplay(_registeredDelegateBridge,
       contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>(), mode);
+}
+- (void)frontendNeedsFocus {
+  content::WebContents* contents = [_owner webContents];
+  if (!contents) { return; }
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](WebextrasDevToolsDelegateBridge* bridge, base::WeakPtr<content::WebContents> page) {
+        id<WebExtrasDevToolsDelegate> delegate = page ? bridge.delegate : nil;
+        ArcWebContentsDevTools* owner = bridge.owner;
+        if (owner && [delegate respondsToSelector:@selector(webContentsDevToolsNeedsFocus:)]) {
+          [delegate webContentsDevToolsNeedsFocus:owner];
+        }
+      }, _registeredDelegateBridge, contents->GetWeakPtr()));
 }
 // The frontend sends the command once for each process of the page. Arc's engine tells the app once.
 - (void)didChangeInspectMode:(NSUInteger)mode {
@@ -361,6 +397,7 @@ bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
 - (void)resetFrontendState {
   _inspectMode = 0;
   _toolboxWebContents = nil;
+  _toolbox.reset();
   _frontend.reset();
   _opening = NO;
   _shown = NO;
@@ -421,8 +458,8 @@ bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
   const BOOL notify = _shown || window;
   [[maybe_unused]] FrontendRetiredState retired{_toolboxWebContents, _panelQueries};
   [self resetFrontendState];
-  // Use the public delegate interface: docked close enters Chromium's normal
-  // before-unload path. Native close precedes the synchronous app notification.
+  // Use the public delegate interface, which enters Chromium's normal before-unload path. Native close precedes the
+  // synchronous app notification.
   if (window) { static_cast<DevToolsUIBindings::Delegate*>(window)->CloseWindow(); }
   else if (frontend) { frontend->ClosePage(); }
   if (notify) { [retainedSelf notifyFrontendClosed]; }

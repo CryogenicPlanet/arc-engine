@@ -209,11 +209,16 @@ static_assert(sizeof(CoreWebContentsConfiguration) == 24);
 ARC_EXPORT @interface WebContentsHostView : NSView
 - (instancetype)initWithContents:(ArcWebContents*)contents;
 - (void)hostPageView:(NSView*)view;
+- (void)fitPage;
+- (void)showToolbox:(NSView*)view;
+- (void)takeToolboxFrom:(WebContentsHostView*)host;
+- (void)placePageInToolbox:(CGRect)place;
 @end
 
 @interface ArcWebContents ()
 - (instancetype)initWithWebContents:(const void*)contents;
 - (NSView*)renderWidgetHostView;
+- (WebContentsHostView*)hostView;
 - (void)focusPage;
 - (void)refreshNativeState __attribute__((objc_direct));
 - (void)invalidateNativeStateRefresh __attribute__((objc_direct));
@@ -932,29 +937,91 @@ void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& l
     }
   });
 }
+
+// DevTools' toolbox page, under the inspected page for as long as it exists. As in Arc's engine, the app doesn't hear
+// about it: both are in the view it shows for the page (seen live 2026-12-22).
+void ShowDevToolsToolbox(content::WebContents* contents, content::WebContents* toolbox) {
+  [[ExistingWrapper(contents) hostView] showToolbox:toolbox->GetNativeView().GetNativeNSView()];
+}
+
+// Where the inspected page goes on the toolbox page: all of it, or the screen of the device it emulates.
+void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect& bounds) {
+  [[ExistingWrapper(contents) hostView] placePageInToolbox:bounds.ToCGRect()];
+}
 }  // namespace arc
 
 @implementation WebContentsHostView {
   __weak ArcWebContents* _hostedPage;
+  __weak NSView* _pageView;
+  // DevTools' toolbox page, while there is one, and the page's place in it from its top left. Null when that's all of it.
+  __weak NSView* _toolbox;
+  CGRect _placeInToolbox;
 }
 - (instancetype)initWithContents:(ArcWebContents*)contents {
   if ((self = [super initWithFrame:NSZeroRect])) {
     _hostedPage = contents;
+    _placeInToolbox = CGRectNull;
   }
   return self;
 }
 - (void)hostPageView:(NSView*)view {
   if (view && view.superview != self) {
-    view.frame = self.bounds;
-    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    // A page that an extension moves to another window gets a new wrapper, and so a new host. DevTools' toolbox page has
+    // to come along, because Chromium creates it only once.
+    if ([view.superview isKindOfClass:WebContentsHostView.class]) {
+      [self takeToolboxFrom:static_cast<WebContentsHostView*>(view.superview)];
+    }
+    _pageView = view;
+    [self fitPage];
     [self addSubview:view];
+  }
+}
+- (void)fitPage {
+  const BOOL fills = !_toolbox || CGRectIsNull(_placeInToolbox);
+  const CGRect place = _placeInToolbox;
+  _pageView.autoresizingMask = fills ? NSViewWidthSizable | NSViewHeightSizable : NSViewNotSizable;
+  _pageView.frame = fills ? self.bounds
+                          : NSMakeRect(place.origin.x, NSHeight(self.bounds) - CGRectGetMaxY(place), place.size.width,
+                                       place.size.height);
+}
+- (void)showToolbox:(NSView*)view {
+  _placeInToolbox = CGRectNull;
+  _toolbox = view;
+  // As in nativeView: Chromium hides the view of a page that was created hidden.
+  view.hidden = NO;
+  view.frame = self.bounds;
+  view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [self addSubview:view positioned:NSWindowBelow relativeTo:nil];
+  [self fitPage];
+}
+- (void)takeToolboxFrom:(WebContentsHostView*)host {
+  NSView* toolbox = host->_toolbox;
+  if (!toolbox) { return; }
+  const CGRect place = host->_placeInToolbox;
+  [self showToolbox:toolbox];
+  _placeInToolbox = place;
+}
+- (void)placePageInToolbox:(CGRect)place {
+  // A page that fills the toolbox keeps filling it while the window changes size, and doesn't wait for DevTools to follow.
+  const BOOL fills = CGRectIsEmpty(place) || (CGPointEqualToPoint(place.origin, CGPointZero) &&
+      fabs(place.size.width - NSWidth(self.bounds)) < 1 && fabs(place.size.height - NSHeight(self.bounds)) < 1);
+  _placeInToolbox = fills ? CGRectNull : place;
+  [self fitPage];
+}
+// Chromium takes a page's view out when the page is destroyed, so the toolbox leaves by itself when DevTools closes.
+// After that, or once another host has the page, this one must not place it any more.
+- (void)willRemoveSubview:(NSView*)view {
+  [super willRemoveSubview:view];
+  if (view == _pageView) { _pageView = nil; }
+  if (view == _toolbox) {
+    _toolbox = nil;
+    [self fitPage];
   }
 }
 - (void)setFrameSize:(NSSize)size {
   [super setFrameSize:size];
-  for (NSView* view in self.subviews) {
-    view.frame = self.bounds;
-  }
+  _toolbox.frame = self.bounds;
+  [self fitPage];
 }
 - (BOOL)acceptsFirstResponder {
   return [_hostedPage renderWidgetHostView].acceptsFirstResponder;
@@ -1144,7 +1211,8 @@ void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& l
   NSView* view = _contents ? _contents->GetNativeView().GetNativeNSView() : nil;
   NSView* host = view.superview;
   if (!host) { return; }
-  if (host == _hostView || [host isMemberOfClass:[WebContentsPaneHostView class]]) { view.frame = host.bounds; }
+  if (host == _hostView) { [_hostView fitPage]; }
+  if ([host isMemberOfClass:[WebContentsPaneHostView class]]) { view.frame = host.bounds; }
 }
 // A page on screen without a browser looks fine, but its links, shortcuts and full screen do nothing. However it got
 // there, this gives it back. It doesn't focus or reload the page, and the app isn't told about a new tab.
@@ -1370,7 +1438,8 @@ void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& l
 - (id)uiDelegate { return _uiDelegate; }
 - (void)setActionsDelegate:(id)delegate { _actionsDelegate = delegate; }
 - (void)setTopBandColorDelegate:(id)delegate { _topBandColorDelegate = delegate; }
-- (NSView*)nativeView {
+- (NSView*)nativeView { return [self hostView]; }
+- (WebContentsHostView*)hostView {
   NSView* view = _contents ? _contents->GetNativeView().GetNativeNSView() : nil;
   // Chromium hides the view of contents created hidden (background tabs, and createWithProfile: by default)
   // and leaves showing it to a views host. Arc's app hosts the view itself, so its hierarchy decides

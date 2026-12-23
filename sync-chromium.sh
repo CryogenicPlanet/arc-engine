@@ -22,6 +22,8 @@ if [ -d "$E/chromium/src/.git" ]; then
   step "shallow-fetch src@$VER"
   git -C "$E/chromium/src" fetch --depth=1 --no-tags origin "refs/tags/$VER:refs/tags/$VER" >"$E/logs/gclient-sync.log" 2>&1
   git -C "$E/chromium/src" checkout -f "refs/tags/$VER" >>"$E/logs/gclient-sync.log" 2>&1
+  # Our change to DevTools' frontend, a Git repository of its own, would stop gclient from updating it.
+  git -C "$E/chromium/src/third_party/devtools-frontend/src" checkout -f >>"$E/logs/gclient-sync.log" 2>&1
   step "gclient sync DEPS + hooks for $VER"
   gclient sync --no-history -D -j 16 >>"$E/logs/gclient-sync.log" 2>&1 \
     && step "SYNC DONE: $(du -sh "$E/chromium/src" | cut -f1), $(cat "$E/chromium/src/chrome/VERSION" | tr '\n' ' ')" \

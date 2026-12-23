@@ -60,9 +60,6 @@ SILENT = {
         "browserContext:showDevTools:for:",
         "browserContext:didCloseDevTools:",
         "webContentsDevTools:needsConfirmation:completion:",
-        "webContentsDevToolsNeedsFocus:",
-        "webContents:showDevToolsToolbox:",
-        "webContents:updateDevToolsToolbox:",
         "didStartRestoringSession:",
         "didSkipRestoringSession:",
         "didFinishRestoringSession:",
@@ -78,6 +75,10 @@ SILENT = {
     ],
     "No recording has it, though Arc asks for it in all of them": [
         "webContents:didSampleTopBandColor:shouldCrossfade:",
+    ],
+    "Arc's engine doesn't send these: it puts DevTools' toolbox under the page itself, as ours does (seen live)": [
+        "webContents:showDevToolsToolbox:",
+        "webContents:updateDevToolsToolbox:",
     ],
     "Arc's app does nothing when it gets these": [
         "didImportSessionWindows:",
