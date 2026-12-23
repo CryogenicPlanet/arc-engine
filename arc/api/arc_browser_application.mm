@@ -14,6 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/app/chrome_main.h"
@@ -183,6 +184,8 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   args.push_back("--arcmod-host-app");
   args.push_back("--no-startup-window");
   args.push_back("--no-first-run");
+  // Without this, Chromium deletes cookies without an expiry date at a normal quit, which signs people out.
+  args.push_back("--arcmod-session-restoration-policy=" + base::NumberToString(config.sessionRestorationPolicy));
   // Otherwise Chromium loads only the profile used last and those with a window at the last quit, and the app stops when
   // its sidebar uses another one.
   if (config.shouldLoadAllProfilesAtStartup) {

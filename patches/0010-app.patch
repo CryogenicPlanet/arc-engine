@@ -39,6 +39,36 @@ index 928a683007..ac4d58d145 100644
    AttemptExitInternal(true);
  }
  
+diff --git a/chrome/browser/prefs/session_startup_pref.cc b/chrome/browser/prefs/session_startup_pref.cc
+index ebf99a645d..6931b61389 100644
+--- a/chrome/browser/prefs/session_startup_pref.cc
++++ b/chrome/browser/prefs/session_startup_pref.cc
+@@ -8,6 +8,7 @@
+ 
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+@@ -128,8 +129,15 @@ SessionStartupPref SessionStartupPref::GetStartupPref(
+     const PrefService* prefs) {
+   CHECK(prefs, base::NotFatalUntil::M163);
+ 
++  // ArcMod: Arc's app decides, not the profile's setting, as in Arc's engine.
++  // LAST keeps cookies without an expiry date after a normal quit.
++  const std::string policy =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          "arcmod-session-restoration-policy");
+-  SessionStartupPref pref(
+-      PrefValueToType(prefs->GetInteger(prefs::kRestoreOnStartup)));
++  SessionStartupPref pref(policy == "0"   ? LAST
++                          : policy == "1" ? DEFAULT
++                                          : PrefValueToType(prefs->GetInteger(
++                                                prefs::kRestoreOnStartup)));
+ 
+   // Always load the urls, even if the pref type isn't URLS. This way the
+   // preferences panels can show the user their last choice.
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
 index a6213b7..3db1427 100644
 --- a/chrome/browser/profiles/profile_manager.cc
@@ -75,6 +105,22 @@ index a6213b7..3db1427 100644
    if (local_state->HasPrefPath(prefs::kProfilesLastActive)) {
      // Make a copy because the list might change in the calls to GetProfile.
      const base::ListValue profile_list =
+diff --git a/chrome/browser/sessions/session_service.cc b/chrome/browser/sessions/session_service.cc
+index 7948634953..d3a25ac854 100644
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -607,7 +607,10 @@ bool SessionService::RestoreIfNecessary(const StartupTabs& startup_tabs,
+     sessions::TabRestoreService* tab_restore_service =
+         TabRestoreServiceFactory::GetForProfileIfExisting(profile());
+ 
+-    if (ShouldTriggerSessionRestoreForBrowser(browser) &&
++    // ArcMod: Arc's app restores its own tabs, so these would come twice.
++    if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "arcmod-session-restoration-policy") &&
++        ShouldTriggerSessionRestoreForBrowser(browser) &&
+         pref.ShouldRestoreLastSession() &&
+         (!tab_restore_service || !tab_restore_service->IsRestoring())) {
+       SessionRestore::RestoreSession(
 diff --git a/chrome/browser/ui/profiles/BUILD.gn b/chrome/browser/ui/profiles/BUILD.gn
 index e86d539732..377ad1ee44 100644
 --- a/chrome/browser/ui/profiles/BUILD.gn
