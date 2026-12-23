@@ -29,9 +29,6 @@ SILENT = {
         "webContents:onTranslateCompleteToLanguage:",
         "webContents:onTranslateError:",
     ],
-    "Gap: a link to another app shows Chrome's dialog instead of Arc's (0x44dd6c8)": [
-        "webContents:showExternalProtocolDialog:",
-    ],
     "Gap: an extension's side panel doesn't open. Only ArcBrowserSidePanel's showContents: sends these, and nothing "
     "calls it": [
         "sidePanel:didShow:",
