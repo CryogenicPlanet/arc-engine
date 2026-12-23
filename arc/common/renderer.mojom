@@ -16,7 +16,7 @@ interface RendererHost {
   // Protected media in the frame got a key it can play with. Once per document.
   ProtectedMediaPlayed(string key_system);
   // It didn't, and nothing else in the frame got one in the next seconds. `gave_up`: the page closed its sessions unanswered, which can also be
-  // someone skipping through videos. Once per document.
+  // someone skipping through videos, or no license came for 10 s, which can also be the network. Once per document.
   ProtectedMediaFailed(string key_system, bool gave_up);
 };
 

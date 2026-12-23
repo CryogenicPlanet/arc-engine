@@ -55,11 +55,12 @@ class WebKitMseRelay::Connection : public mojom::WebKitPlayerClient {
  public:
   Connection(mojo::PendingRemote<mojom::WebKitPlayerFactory> factory,
              base::WeakPtr<WebKitPlayerObserver> observer,
-             std::optional<base::UnguessableToken> cdm_id)
+             std::optional<base::UnguessableToken> cdm_id,
+             bool for_playlist)
       : factory_(std::move(factory)), observer_(std::move(observer)) {
     factory_->CreatePlayer(
         player_.BindNewPipeAndPassReceiver(),
-        client_.BindNewPipeAndPassRemote(), cdm_id,
+        client_.BindNewPipeAndPassRemote(), cdm_id, for_playlist,
         base::BindOnce(&Connection::OnCreated, weak_factory_.GetWeakPtr()));
     player_.set_disconnect_handler(base::BindOnce(
         &Connection::OnError, weak_factory_.GetWeakPtr(), "player gone"));
@@ -106,6 +107,11 @@ class WebKitMseRelay::Connection : public mojom::WebKitPlayerClient {
       observer_->OnPlayerError(message);
     }
   }
+  void OnEncrypted(const std::vector<uint8_t>& init_data) override {
+    if (observer_) {
+      observer_->OnPlayerEncrypted(init_data);
+    }
+  }
 
  private:
   void OnCreated(const std::optional<base::UnguessableToken>& plane_id) {
@@ -141,6 +147,10 @@ class WebKitMseRelay::Connection : public mojom::WebKitPlayerClient {
   void SendOp(SetDuration& o) { player_->SetDuration(o.duration); }
   void SendOp(MarkEndOfStream& o) { player_->MarkEndOfStream(o.error); }
   void SendOp(UnmarkEndOfStream&) { player_->UnmarkEndOfStream(); }
+  void SendOp(Playlist& o) {
+    player_->LoadPlaylist(
+        mojo_base::BigBuffer(base::as_byte_span(o.text)));
+  }
 
   mojo::Remote<mojom::WebKitPlayerFactory> factory_;
   mojo::Remote<mojom::WebKitPlayer> player_;
@@ -176,7 +186,7 @@ void WebKitMseRelay::Attach(
   attached_ = true;
   connection_ = base::SequenceBound<Connection>(
       std::move(media_task_runner), std::move(factory), std::move(observer),
-      std::move(cdm_id));
+      std::move(cdm_id), for_playlist_);
   while (!cache_.empty()) {
     connection_.AsyncCall(&Connection::Send)
         .WithArgs(std::move(cache_.front()));
@@ -216,6 +226,14 @@ void WebKitMseRelay::SetCdm(const base::UnguessableToken& cdm_id) {
     return;
   }
   connection_.AsyncCall(&Connection::SetCdm).WithArgs(cdm_id);
+}
+
+void WebKitMseRelay::LoadPlaylist(std::string playlist) {
+  {
+    base::AutoLock lock(lock_);
+    for_playlist_ = true;
+  }
+  Send(Playlist{std::move(playlist)});
 }
 
 void WebKitMseRelay::Send(Op op) {

@@ -4,8 +4,9 @@
      found in the LICENSE file. -->
 <!-- The page in a WebKit player's WKWebView:
      one video element playing a MediaSource that mirrors the page's in
-     Chromium. The browser sends operations with relay(); appended bytes are fetched
-     from this page's own scheme by chunk number. -->
+     Chromium, or an HLS playlist that the page wrote. The browser sends
+     operations with relay(); appended bytes are fetched from this page's own
+     scheme by chunk number. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <style>
@@ -23,9 +24,9 @@ const video = document.getElementById('video');
 let generation = 0;
 const post = (message) => window.webkit.messageHandlers.player.postMessage(
     {generation, ...message});
-const fail = (message, of = generation) => {
+const fail = (message, of = generation, network = false) => {
   if (of === generation) {
-    post({op: 'error', message: String(message)});
+    post({op: 'error', message: String(message), network});
   }
 };
 
@@ -35,6 +36,7 @@ let buffers;  // SourceBuffer id -> SourceBuffer
 // CDM's page ('reset' after the last one went).
 const current = () => ({mediaSource, buffers});
 function newMediaSource() {
+  dropPlaylist();
   buffers = new Map();
   mediaSource = new MediaSource();
   const url = URL.createObjectURL(mediaSource);
@@ -45,6 +47,85 @@ function newMediaSource() {
     }, {once: true});
   });
   video.src = url;
+}
+
+// An HLS playlist, which WebKit plays as Safari does. Its keys go through
+// WebKit's own prefixed EME: the page's player gets the "webkitneedkey" data as
+// Safari would give it, and what it hands createSession() comes back unchanged
+// (cdm.create with "skd").
+let playlist = false;
+const legacyKeys = new Map();  // CDM id -> WebKitMediaKeys
+const legacySessions = new Map();  // our session id -> {session, cdm}
+function loadPlaylist(url) {
+  buffers = new Map();
+  mediaSource = null;
+  opened = Promise.resolve();
+  playlist = true;
+  video.src = url;
+}
+function dropPlaylist() {
+  if (playlist && video.webkitKeys) {
+    video.webkitSetMediaKeys(null);
+  }
+  playlist = false;
+}
+video.addEventListener('webkitneedkey', (e) => {
+  if (playlist && e.initData) {
+    post({op: 'encrypted', data: base64.encode(e.initData)});
+  }
+});
+
+// What safari_page.js packs: "cpsk", then [u32 BE length][string] for the key
+// system and for createSession()'s type, then createSession()'s data.
+function unpackLegacyRequest(bytes) {
+  if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'cpsk') {
+    throw new TypeError('not a request for a playlist key');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 4;
+  const text = () => {
+    const length = view.getUint32(offset);
+    offset += 4;
+    const s = new TextDecoder().decode(bytes.subarray(offset, offset + length));
+    offset += length;
+    return s;
+  };
+  const keySystem = text();
+  const type = text();
+  return {keySystem, type, initData: bytes.slice(offset)};
+}
+
+function createLegacySession(m) {
+  const request = unpackLegacyRequest(base64.decode(m.data));
+  let keys = legacyKeys.get(m.cdm);
+  if (!keys) {
+    keys = new WebKitMediaKeys(request.keySystem);
+    legacyKeys.set(m.cdm, keys);
+  }
+  // Sites take new keys for each track.
+  if (playlist && video.webkitKeys !== keys) {
+    video.webkitSetMediaKeys(keys);
+  }
+  const session = keys.createSession(request.type, request.initData);
+  if (!session) {
+    throw new Error('createSession() made no session');
+  }
+  const id = `fps-${nextSession++}`;
+  const cdm = m.cdm;
+  legacySessions.set(id, {session, cdm});
+  // These sessions name no keys: one per session, for Chromium's statuses.
+  const keyId = base64.encode(new Uint8Array(16).fill(nextSession & 0xff));
+  session.addEventListener('webkitkeymessage', (e) => post({
+    op: 'cdm.message', cdm, session: id, type: 'license-request',
+    data: base64.encode(e.message),
+  }));
+  session.addEventListener('webkitkeyadded', () => post({
+    op: 'cdm.keys', cdm, session: id, keys: [[keyId, 'usable']],
+  }));
+  session.addEventListener('webkitkeyerror', () => post({
+    op: 'cdm.keys', cdm, session: id, keys: [[keyId, 'internal-error']],
+  }));
+  return {session: id};
 }
 
 newMediaSource();
@@ -170,6 +251,10 @@ let cdmQueue = Promise.resolve();
 async function cdm(m) {
   switch (m.op) {
     case 'cdm.attach':
+      // A playlist's keys are WebKit's prefixed ones.
+      if (playlist) {
+        return {};
+      }
       // The player's CDM, or none.
       await video.setMediaKeys(mediaKeysByCdm.get(m.cdm) || null);
       return {};
@@ -179,6 +264,13 @@ async function cdm(m) {
         await video.setMediaKeys(null).catch(() => {});
       }
       mediaKeysByCdm.delete(m.cdm);
+      legacyKeys.delete(m.cdm);
+      for (const [id, legacy] of legacySessions) {
+        if (legacy.cdm === m.cdm) {
+          legacy.session.close();
+          legacySessions.delete(id);
+        }
+      }
       return {};
     case 'cdm.init': {
       // What a FairPlay MSE player asks for; WebKit settles the rest.
@@ -198,6 +290,9 @@ async function cdm(m) {
           base64.decode(m.data));
       return {};
     case 'cdm.create': {
+      if (m.initDataType === 'skd') {
+        return createLegacySession(m);
+      }
       const id = `fps-${nextSession++}`;
       const cdmId = m.cdm;
       const session = mediaKeysByCdm.get(cdmId).createSession('temporary');
@@ -230,14 +325,27 @@ async function cdm(m) {
       return {session: id};
     }
     case 'cdm.update':
+      if (legacySessions.has(m.session)) {
+        legacySessions.get(m.session).session.update(base64.decode(m.data));
+        return {};
+      }
       await sessions.get(m.session).update(base64.decode(m.data));
       return {};
     case 'cdm.close':
+      if (legacySessions.has(m.session)) {
+        legacySessions.get(m.session).session.close();
+        legacySessions.delete(m.session);
+        post({op: 'cdm.closed', cdm: m.cdm, session: m.session});
+        return {};
+      }
       if (sessions.has(m.session)) {
         await sessions.get(m.session).close();
       }
       return {};
     case 'cdm.remove': {
+      if (legacySessions.has(m.session)) {
+        return {};  // These sessions have no remove().
+      }
       const session = sessions.get(m.session);
       try {
         await session.remove();
@@ -294,6 +402,9 @@ window.relay = (m) => {
   const of = generation;
   // Playback isn't queued: a seek waits for data the queue brings.
   switch (m.op) {
+    case 'load':
+      loadPlaylist(m.url);
+      return;
     case 'rate':
       if (m.rate === 0) {
         video.pause();
@@ -380,6 +491,9 @@ function sendState() {
     height: video.videoHeight,
     totalFrames: quality.totalVideoFrames,
     droppedFrames: quality.droppedVideoFrames,
+    // Infinity and NaN don't cross the bridge as numbers.
+    duration: Number.isFinite(video.duration) ? video.duration :
+                                                String(video.duration),
     // Sound coming out, but for the tab's mute: the tab shows it.
     audible: playing && video.volume > 0 && video.audioTracks.length > 0,
   });
@@ -392,7 +506,9 @@ for (const name of ['playing', 'pause', 'waiting', 'canplay', 'resize', 'loadedm
 }
 video.addEventListener('ended', () => post({op: 'ended'}));
 video.addEventListener('error', () => {
-  fail(video.error ? `${video.error.code} ${video.error.message}` : 'media error');
+  fail(video.error ? `${video.error.code} ${video.error.message}` : 'media error',
+       generation,
+       Boolean(video.error) && video.error.code === MediaError.MEDIA_ERR_NETWORK);
 });
 setInterval(sendState, 250);
 </script>

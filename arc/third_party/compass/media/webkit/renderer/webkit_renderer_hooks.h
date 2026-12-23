@@ -35,7 +35,8 @@ using BindInterfaceCallback =
 // adds the WebKit renderer factory, which the pipeline picks for players
 // whose CDM is FairPlay's, and makes this process's MediaSources keep a relay
 // once it shows a page that presents as Safari (`safari_page`,
-// IsSafariPage() for the player's frame).
+// IsSafariPage() for the player's frame). There, HLS playlists that the page
+// writes itself play in WebKit too.
 void AddRendererFactory(media::RendererFactorySelector* selector,
                         const GURL& url,
                         bool safari_page,

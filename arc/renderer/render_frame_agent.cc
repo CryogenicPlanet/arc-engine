@@ -65,7 +65,8 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   // some of those may be refused. Once something has played, keys that this screen may not play are such a quality, and
   // giving up is skipping, but a refusal still counts: a trailer may play where the films don't. Closing a session early also happens when someone leaves a video before it starts, so
   // that takes three. (SoundCloud only shows up that way: its player hears the refusal itself, closes the session and
-  // tries the next track.)
+  // tries the next track.) A license that doesn't come can be the network's doing, so then the person is asked. If
+  // another session got its key meanwhile, it was for a track that someone skipped.
   static void OnProtectedMedia(blink::WebLocalFrame* web_frame,
                                const blink::WebString& key_system,
                                blink::ArcProtectedMediaEvent event) {
@@ -80,17 +81,23 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     }
     if (event == blink::ArcProtectedMediaEvent::kUsableKey) {
       ++agent.media_usable_keys_;
+      agent.media_last_usable_key_ = base::TimeTicks::Now();
       if (!agent.media_played_) {
         agent.media_played_ = true;
         agent.host_->ProtectedMediaPlayed(key_system.Utf8());
       }
       return;
     }
-    if (agent.media_played_ && event != blink::ArcProtectedMediaEvent::kRefused) {
+    const bool unanswered = event == blink::ArcProtectedMediaEvent::kUnanswered;
+    if (unanswered && base::TimeTicks::Now() - agent.media_last_usable_key_ < base::Seconds(10)) {
       return;
     }
-    const bool gave_up = event == blink::ArcProtectedMediaEvent::kClosedUnanswered;
-    if (agent.media_failure_pending_ || (gave_up && ++agent.media_unanswered_ < 3)) {
+    if (agent.media_played_ && !unanswered && event != blink::ArcProtectedMediaEvent::kRefused) {
+      return;
+    }
+    const bool closed = event == blink::ArcProtectedMediaEvent::kClosedUnanswered;
+    const bool gave_up = closed || unanswered;
+    if (agent.media_failure_pending_ || (closed && ++agent.media_unanswered_ < 3)) {
       return;
     }
     agent.media_failure_pending_ = true;
@@ -242,6 +249,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     ++document_number_;
     media_unanswered_ = 0;
     media_usable_keys_ = 0;
+    media_last_usable_key_ = base::TimeTicks();
     stylesheets_.clear();
     installed_ad_block_filter_ = false;
     installed_filter_ruleset_.reset();
@@ -351,6 +359,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   int document_number_ = 0;
   int media_unanswered_ = 0;
   int media_usable_keys_ = 0;
+  base::TimeTicks media_last_usable_key_;
   std::vector<base::ScopedClosureRunner> input_listeners_;
   std::pair<bool, bool> last_focus_{false, false};
   mojo::AssociatedReceiverSet<mojom::RenderFrameAgent> receivers_;

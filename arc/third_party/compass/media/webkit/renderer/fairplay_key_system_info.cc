@@ -33,9 +33,11 @@ bool FairPlayKeySystemInfo::ShouldUseBaseKeySystemName() const {
 bool FairPlayKeySystemInfo::IsSupportedInitDataType(
     media::EmeInitDataType init_data_type) const {
   // cenc: what Chromium's MP4 parser finds (pssh boxes); sinf: what players
-  // ask Safari for (Shaka's FairPlay), passed on to WebKit as it is.
+  // ask Safari for (Shaka's FairPlay), passed on to WebKit as it is; skd: the
+  // key requests of HLS playlists (WebKitUrlDemuxer).
   return init_data_type == media::EmeInitDataType::CENC ||
-         init_data_type == media::EmeInitDataType::SINF;
+         init_data_type == media::EmeInitDataType::SINF ||
+         init_data_type == media::EmeInitDataType::SKD;
 }
 
 media::EmeConfig::Rule FairPlayKeySystemInfo::GetEncryptionSchemeConfigRule(

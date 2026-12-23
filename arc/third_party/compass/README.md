@@ -8,8 +8,10 @@ which gets the keys and decodes in WebKit's own processes. The GPU process then 
 
 What ArcMod changed:
 
-- One feature, `ArcFairPlay`, off by default. Its site list is fixed, and starts with Netflix.
-- Only H.264 with AAC. HEVC, Dolby, HLS and the option to play every video this way are gone, and so is everything for Windows.
+- One feature, `ArcFairPlay`, off by default. Its site list is fixed: Netflix and Spotify.
+- Only H.264 with AAC. HEVC, Dolby and the option to play every video this way are gone, and so is everything for Windows.
+- HLS plays in WebKit only from a playlist that the page wrote itself, never from an address, and the browser process checks
+  it first (`webkit_playlist.h`). Audio tracks can't be picked.
 - Redirects between a listed site and another start over, so each site sees one identity from its first request.
 - Logs name each step and never include license messages.
 

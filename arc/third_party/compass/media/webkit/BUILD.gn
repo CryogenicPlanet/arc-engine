@@ -55,6 +55,8 @@ source_set("renderer") {
     "renderer/webkit_renderer.h",
     "renderer/webkit_renderer_hooks.cc",
     "renderer/webkit_renderer_hooks.h",
+    "renderer/webkit_url_demuxer.cc",
+    "renderer/webkit_url_demuxer.h",
   ]
   public_deps = [ "//arc/third_party/compass/media/webkit/public/mojom" ]
   deps = [
@@ -65,6 +67,7 @@ source_set("renderer") {
     "//media/mojo/clients",
     "//mojo/public/cpp/base",
     "//mojo/public/cpp/bindings",
+    "//net",
     "//third_party/blink/public:blink",
     "//ui/gfx/geometry",
     "//url",
@@ -97,6 +100,8 @@ source_set("browser") {
     "browser/webkit_player_impl.h",
     "browser/webkit_player_page.h",
     "browser/webkit_player_page.mm",
+    "browser/webkit_playlist.cc",
+    "browser/webkit_playlist.h",
   ]
   public_deps = [ "//arc/third_party/compass/media/webkit/public/mojom" ]
   deps = [
@@ -110,6 +115,7 @@ source_set("browser") {
     "//media/mojo/mojom",
     "//mojo/public/cpp/base",
     "//mojo/public/cpp/bindings",
+    "//net",
     "//third_party/blink/public/common",
     "//ui/base",
     "//ui/gfx/geometry",

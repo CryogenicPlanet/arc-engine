@@ -32,6 +32,8 @@ struct WebKitPlayerState {
   // players check playback by.
   uint32 total_video_frames;
   uint32 dropped_video_frames;
+  // The element's duration: NaN before its metadata, Infinity for live streams.
+  double duration;
 };
 
 // One player: a MediaSource and its video element in a WKWebView. MSE
@@ -78,22 +80,33 @@ interface WebKitPlayer {
   // this document made): the player's video uses them from now on, as an
   // element does in Safari.
   SetCdm(mojo_base.mojom.UnguessableToken cdm_id);
+
+  // For a player made with `for_playlist`: the element plays this HLS playlist,
+  // which the page wrote itself, instead of a MediaSource. The browser refuses
+  // one that could load anything but media from the network
+  // (webkit_playlist.h). Its key requests come back as OnEncrypted().
+  LoadPlaylist(mojo_base.mojom.BigBuffer playlist);
 };
 
 interface WebKitPlayerClient {
   OnStateChange(WebKitPlayerState state);
   OnEnded();
   OnError(string message);
+  // A playlist needs a key: Safari's "webkitneedkey" init data.
+  OnEncrypted(array<uint8> init_data);
 };
 
 // Exposed by the browser to renderer frames.
 interface WebKitPlayerFactory {
   // `overlay_plane_id` names the video-hole overlay the renderer paints;
   // null if no player could be made. The player plays in the WKWebView of
-  // `cdm_id` (a CDM this document made with CreateCdm()), with its MediaKeys.
+  // `cdm_id` (a CDM this document made with CreateCdm()), with its MediaKeys;
+  // or, with `for_playlist`, in the document's WKWebView, where its CDMs are, on
+  // WebKit player sites only.
   CreatePlayer(pending_receiver<WebKitPlayer> player,
                pending_remote<WebKitPlayerClient> client,
-               mojo_base.mojom.UnguessableToken? cdm_id)
+               mojo_base.mojom.UnguessableToken? cdm_id,
+               bool for_playlist)
       => (mojo_base.mojom.UnguessableToken? overlay_plane_id);
 
   // Whether this document's protected video plays in the WebKit player

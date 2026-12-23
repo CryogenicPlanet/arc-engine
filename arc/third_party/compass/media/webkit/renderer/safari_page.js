@@ -56,6 +56,42 @@
     } catch (e) {}
   }
 
+  // --- HLS playlists that a page writes ---
+  // Spotify writes each track's playlist and gives it to a media element as a
+  // blob: URL, which only this page can read. As a data: URL it can go on to
+  // WebKit. A Blob can't be read at once, so what it's made from is kept.
+  const PLAYLIST = /^(application\/(vnd\.apple\.|x-)|audio\/(x-)?)mpegurl$/i;
+  const playlistOf = new WeakMap();
+  const NativeBlob = window.Blob;
+  const createObjectURL = URL.createObjectURL;
+  window.Blob = new Proxy(NativeBlob, {
+    construct(target, args, newTarget) {
+      const blob = Reflect.construct(
+          target, args, newTarget === window.Blob ? target : newTarget);
+      if (PLAYLIST.test(blob.type) && Array.isArray(args[0]) &&
+          args[0].every((part) => typeof part === 'string')) {
+        playlistOf.set(blob, args[0].join(''));
+      }
+      return blob;
+    },
+  });
+  defineProperty(NativeBlob.prototype, 'constructor', {
+    configurable: true,
+    writable: true,
+    value: window.Blob,
+  });
+  URL.createObjectURL = function(object) {
+    const playlist = playlistOf.get(object);
+    if (playlist === undefined) {
+      return createObjectURL.call(URL, object);
+    }
+    let bytes = '';
+    for (const byte of new TextEncoder().encode(playlist)) {
+      bytes += String.fromCharCode(byte);
+    }
+    return `data:application/vnd.apple.mpegurl;base64,${btoa(bytes)}`;
+  };
+
   // --- Safari's media element methods ---
   // Prime Video's player calls getStartDate() as it seeks (it throws without
   // it, and the seek never happens). Safari's is the date of the HLS
@@ -86,7 +122,7 @@
   const setMediaKeys = HTMLMediaElement.prototype.setMediaKeys;
 
   const CONFIG = [{
-    initDataTypes: ['cenc', 'sinf'],
+    initDataTypes: ['cenc', 'sinf', 'skd'],
     videoCapabilities: [{contentType: 'video/mp4; codecs="avc1.640028"'}],
     audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}],
   }];
@@ -215,9 +251,38 @@
     eventHandlerProperty(WebKitMediaKeySession.prototype, type);
   }
 
-  function createSession(keys, bytes) {
-    const parsed = parseSessionInitData(bytes);
-    const initDataType = needKeyTypes.get(keyOf(parsed.initData)) || 'cenc';
+  // After an "skd" key request (an HLS playlist's, never MSE's),
+  // createSession()'s data goes to WebKit's own session as it is, since players
+  // pack it their own way: "cpsk", then [u32 BE length][string] for the key
+  // system and the type, then the data (webkit_player.html unpacks it).
+  function packSkdRequest(keySystem, type, bytes) {
+    const encoder = new TextEncoder();
+    const parts = [encoder.encode('cpsk')];
+    for (const text of [keySystem, type || 'video/mp4']) {
+      const encoded = encoder.encode(text);
+      const length = new Uint8Array(4);
+      new DataView(length.buffer).setUint32(0, encoded.byteLength);
+      parts.push(length, encoded);
+    }
+    parts.push(bytes);
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+    let offset = 0;
+    for (const p of parts) {
+      out.set(p, offset);
+      offset += p.byteLength;
+    }
+    return out;
+  }
+  let lastNeedKeyType = null;
+
+  function createSession(keys, bytes, type) {
+    const skd = lastNeedKeyType === 'skd';
+    const parsed = skd ?
+        {initData: packSkdRequest(keys.keySystem, type, bytes),
+         certificate: null} :
+        parseSessionInitData(bytes);
+    const initDataType = skd ? 'skd' :
+                               needKeyTypes.get(keyOf(parsed.initData)) || 'cenc';
     const target = new EventTarget();
     Object.setPrototypeOf(target, WebKitMediaKeySession.prototype);
     const self = {keySystem: keys.keySystem, sessionId: '', error: null,
@@ -228,6 +293,9 @@
       target.dispatchEvent(event('webkitkeyerror', {}));
     };
     internals.set(target, self);
+    if (skd) {
+      internals.get(keys).skdSessions.add(target);
+    }
 
     self.ready = (async () => {
       const mediaKeys = await internals.get(keys).mediaKeys;
@@ -275,7 +343,7 @@
       const mediaKeys = requestAccess.call(navigator, 'com.apple.fps', CONFIG)
                             .then((access) => access.createMediaKeys());
       mediaKeys.catch(() => {});
-      internals.set(this, {keySystem, mediaKeys});
+      internals.set(this, {keySystem, mediaKeys, skdSessions: new Set()});
     }
     get keySystem() { return internals.get(this).keySystem; }
 
@@ -287,7 +355,7 @@
       if (!bytes || !bytes.byteLength) {
         throw domError('InvalidAccessError', 'The initData is empty.');
       }
-      return createSession(this, bytes.slice());
+      return createSession(this, bytes.slice(), type);
     }
 
     static isTypeSupported(keySystem, type) {
@@ -310,6 +378,15 @@
       if (keys !== null && !(keys instanceof WebKitMediaKeys)) {
         throw new TypeError('Not a WebKitMediaKeys.');
       }
+      // Spotify takes new keys for each track and leaves the last track's
+      // sessions open, so they would pile up.
+      const before = elementKeys.get(this);
+      if (before && before !== keys) {
+        for (const session of internals.get(before).skdSessions) {
+          session.close();
+        }
+        internals.get(before).skdSessions.clear();
+      }
       if (keys) {
         elementKeys.set(this, keys);
       } else {
@@ -320,7 +397,8 @@
           .catch(() => {});
     },
   });
-  // Chromium's "encrypted" events (the init data its MP4 parser finds) are Safari's "webkitneedkey" too, for elements
+  // Chromium's "encrypted" events (the init data its MP4 parser finds, or an
+  // HLS playlist's key requests) are Safari's "webkitneedkey" too, for elements
   // using the legacy API. Only Chromium's own (trusted) events: Spotify's
   // "webkitneedkey" handler dispatches an "encrypted" of its own, which
   // would come back here.
@@ -332,7 +410,10 @@
     }
     forwarded.add(e);
     const initData = new Uint8Array(e.initData);
-    needKeyTypes.set(keyOf(initData), e.initDataType);
+    lastNeedKeyType = e.initDataType;
+    if (e.initDataType !== 'skd') {
+      needKeyTypes.set(keyOf(initData), e.initDataType);
+    }
     e.target.dispatchEvent(event('webkitneedkey', {initData}));
   }
   // Capturing at the window sees media elements in the document; an

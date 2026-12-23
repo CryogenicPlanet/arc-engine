@@ -76,14 +76,15 @@ index e2e06ca2de..63ab28cab2 100644
  }
  
 diff --git a/components/cdm/renderer/external_clear_key_key_system_info.cc b/components/cdm/renderer/external_clear_key_key_system_info.cc
-index 14cb336290..ae8248b702 100644
+index 14cb336290..ecfb9cb1d4 100644
 --- a/components/cdm/renderer/external_clear_key_key_system_info.cc
 +++ b/components/cdm/renderer/external_clear_key_key_system_info.cc
-@@ -67,6 +67,7 @@ bool ExternalClearKeyKeySystemInfo::IsSupportedInitDataType(
+@@ -67,6 +67,8 @@ bool ExternalClearKeyKeySystemInfo::IsSupportedInitDataType(
      case media::EmeInitDataType::KEYIDS:
        return true;
  
 +    case media::EmeInitDataType::SINF:  // ArcMod: FairPlay only.
++    case media::EmeInitDataType::SKD:
      case media::EmeInitDataType::UNKNOWN:
        return false;
    }
@@ -236,34 +237,69 @@ index ec83c4b784..ad588dc30c 100644
  // A reference holder to make sure the CdmContext is always valid as long as
  // |this| is alive. Typically |this| will hold a reference (directly or
  // indirectly) to the host, e.g. a ContentDecryptionModule.
+diff --git a/media/base/demuxer.cc b/media/base/demuxer.cc
+index 2cb2871216..0de83a1fc2 100644
+--- a/media/base/demuxer.cc
++++ b/media/base/demuxer.cc
+@@ -16,4 +16,8 @@ Demuxer::~Demuxer() = default;
+ // Do nothing by default.
+ void Demuxer::DisableCanChangeType() {}
+ 
++bool Demuxer::RequiresEmbedderRenderer() const {
++  return false;
++}
++
+ }  // namespace media
+diff --git a/media/base/demuxer.h b/media/base/demuxer.h
+index e118c81293..3b2140833e 100644
+--- a/media/base/demuxer.h
++++ b/media/base/demuxer.h
+@@ -181,6 +181,12 @@ class MEDIA_EXPORT Demuxer : public MediaResource {
+ 
+   // Allow canChangeType to be disabled.
+   virtual void DisableCanChangeType();
++
++  // ArcMod: whether only the embedder's renderer
++  // (RendererType::kContentEmbedderDefined) plays this demuxer's media, as
++  // with the HLS playlists that the WebKit player reads itself
++  // (//arc/third_party/compass/media/webkit).
++  virtual bool RequiresEmbedderRenderer() const;
+ };
+ 
+ }  // namespace media
 diff --git a/media/base/eme_constants.cc b/media/base/eme_constants.cc
-index 0d264a4990..8a574e369b 100644
+index 0d264a4990..9fd87337fb 100644
 --- a/media/base/eme_constants.cc
 +++ b/media/base/eme_constants.cc
-@@ -16,6 +16,8 @@ const char* EmeInitDataTypeToString(EmeInitDataType init_data_type) {
+@@ -16,6 +16,10 @@ const char* EmeInitDataTypeToString(EmeInitDataType init_data_type) {
        return "cenc";
      case EmeInitDataType::KEYIDS:
        return "keyids";
 +    case EmeInitDataType::SINF:
 +      return "sinf";
++    case EmeInitDataType::SKD:
++      return "skd";
      case EmeInitDataType::UNKNOWN:
        return "unknown";
    }
-@@ -33,6 +35,9 @@ EmeInitDataType StringToEmeInitDataType(std::string_view init_data_type) {
+@@ -33,6 +37,12 @@ EmeInitDataType StringToEmeInitDataType(std::string_view init_data_type) {
    if (init_data_type == "webm") {
      return EmeInitDataType::WEBM;
    }
 +  if (init_data_type == "sinf") {
 +    return EmeInitDataType::SINF;
 +  }
++  if (init_data_type == "skd") {
++    return EmeInitDataType::SKD;
++  }
  
    return EmeInitDataType::UNKNOWN;
  }
 diff --git a/media/base/eme_constants.h b/media/base/eme_constants.h
-index 86d1f461bd..06e43dca2d 100644
+index 86d1f461bd..e2f119b068 100644
 --- a/media/base/eme_constants.h
 +++ b/media/base/eme_constants.h
-@@ -23,7 +23,11 @@ enum class EmeInitDataType {
+@@ -23,7 +23,15 @@ enum class EmeInitDataType {
    WEBM,
    CENC,
    KEYIDS,
@@ -272,20 +308,26 @@ index 86d1f461bd..06e43dca2d 100644
 +  // info box), as in Safari; players ask com.apple.fps for it with MSE.
 +  // Only com.apple.fps takes it (//arc/third_party/compass/media/webkit).
 +  SINF,
-+  kMaxValue = SINF,
++  // ArcMod: FairPlay HLS's "skd" (Safari's webkitneedkey init data for an
++  // EXT-X-KEY skd:// URI, and what its players pass back to createSession()),
++  // only for com.apple.fps.
++  SKD,
++  kMaxValue = SKD,
  };
  
  // Returns the canonical string representation of |init_data_type| as defined
 diff --git a/media/base/pipeline_impl.cc b/media/base/pipeline_impl.cc
-index b9a667efea..ae29aebd71 100644
+index b9a667efea..1291cb1195 100644
 --- a/media/base/pipeline_impl.cc
 +++ b/media/base/pipeline_impl.cc
-@@ -734,6 +734,11 @@ void PipelineImpl::RendererWrapper::CreateRendererInternal(
+@@ -734,6 +734,13 @@ void PipelineImpl::RendererWrapper::CreateRendererInternal(
    }
  #endif  // BUILDFLAG(IS_WIN)
  
-+  // ArcMod: FairPlay's CDM plays through the WebKit player's renderer.
-+  if (cdm_context_ && CdmRequiresEmbedderRenderer(cdm_context_)) {
++  // ArcMod: FairPlay's CDM plays through the WebKit player's renderer, as do
++  // the playlists WebKit reads itself (their demuxer says so).
++  if ((cdm_context_ && CdmRequiresEmbedderRenderer(cdm_context_)) ||
++      (demuxer_ && demuxer_->RequiresEmbedderRenderer())) {
 +    renderer_type = RendererType::kContentEmbedderDefined;
 +  }
 +
@@ -293,14 +335,15 @@ index b9a667efea..ae29aebd71 100644
    // |renderer_type|, in which case we shouldn't need to create a new one.
    if (!default_renderer_ ||
 diff --git a/media/cdm/cdm_type_conversion.cc b/media/cdm/cdm_type_conversion.cc
-index 004a1ea34e..5ef5322423 100644
+index 004a1ea34e..c9920cb3ef 100644
 --- a/media/cdm/cdm_type_conversion.cc
 +++ b/media/cdm/cdm_type_conversion.cc
-@@ -129,6 +129,7 @@ cdm::InitDataType ToCdmInitDataType(EmeInitDataType init_data_type) {
+@@ -129,6 +129,8 @@ cdm::InitDataType ToCdmInitDataType(EmeInitDataType init_data_type) {
        return cdm::kKeyIds;
      case EmeInitDataType::WEBM:
        return cdm::kWebM;
 +    case EmeInitDataType::SINF:  // ArcMod: FairPlay only, never a library CDM.
++    case EmeInitDataType::SKD:
      case EmeInitDataType::UNKNOWN:
        break;
    }
@@ -610,6 +653,139 @@ index 1f00acff89..d47f64ec9b 100644
    mutable base::Lock lock_;
    State state_ = WAITING_FOR_INIT;
    bool cancel_next_seek_ = false;
+diff --git a/media/filters/demuxer_manager.cc b/media/filters/demuxer_manager.cc
+index bf5624040d..ebc49669ef 100644
+--- a/media/filters/demuxer_manager.cc
++++ b/media/filters/demuxer_manager.cc
+@@ -9,6 +9,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -25,6 +26,7 @@
+ #include "base/time/time.h"
+ #include "media/filters/hls_manifest_demuxer_engine.h"
+ #include "media/filters/manifest_demuxer.h"
++#include "url/url_constants.h"
+ #endif  // BUILDFLAG(ENABLE_HLS_DEMUXER)
+ 
+ namespace media {
+@@ -63,6 +65,14 @@ bool IsLocalFile(const GURL& url) {
+ }
+ #endif
+ 
++// ArcMod: see SetNextEmbedderHlsDemuxerFactory(). Players are made on
++// the renderer's main thread.
++DemuxerManager::EmbedderHlsDemuxerFactory& NextEmbedderHlsDemuxerFactory() {
++  static base::NoDestructor<DemuxerManager::EmbedderHlsDemuxerFactory>
++      factory;
++  return *factory;
++}
++
+ }  // namespace
+ 
+ DemuxerManager::DemuxerManager(
+@@ -77,6 +87,14 @@ DemuxerManager::DemuxerManager(
+       security_origin_(std::move(security_origin)),
+       demuxer_override_(std::move(demuxer_override)) {
+   DCHECK(client_);
++  embedder_hls_demuxer_factory_ = std::move(NextEmbedderHlsDemuxerFactory());
++  NextEmbedderHlsDemuxerFactory().Reset();
++}
++
++// static
++void DemuxerManager::SetNextEmbedderHlsDemuxerFactory(
++    EmbedderHlsDemuxerFactory factory) {
++  NextEmbedderHlsDemuxerFactory() = std::move(factory);
+ }
+ 
+ DemuxerManager::~DemuxerManager() {
+@@ -161,6 +179,25 @@ void DemuxerManager::DisallowFallback() {
+ }
+ 
+ void DemuxerManager::SetLoadedUrl(GURL url) {
++  // ArcMod: an HLS playlist in a data: URL, which WebMediaPlayerImpl
++  // replaces with "data:," once it's in memory, is kept for the embedder's
++  // HLS demuxer (Spotify writes its playlists itself).
++  // HLS fallback sets an empty URL (a MemoryDataSource has none), which
++  // keeps it; another load clears it.
++  if (url.is_valid() && !url.SchemeIs(url::kDataScheme)) {
++    embedder_hls_data_url_ = GURL();
++  } else if (embedder_hls_demuxer_factory_ &&
++             loaded_url_.SchemeIs(url::kDataScheme)) {
++    const std::string_view spec = loaded_url_.possibly_invalid_spec();
++    for (std::string_view type :
++         {"data:application/vnd.apple.mpegurl", "data:application/x-mpegurl",
++          "data:audio/mpegurl", "data:audio/x-mpegurl"}) {
++      if (base::StartsWith(spec, type, base::CompareCase::INSENSITIVE_ASCII)) {
++        embedder_hls_data_url_ = loaded_url_;
++        break;
++      }
++    }
++  }
+   // The URL might be a rather large data:// url, so move it to prevent a
+   // copy.
+   loaded_url_ = std::move(url);
+@@ -249,6 +286,22 @@ PipelineStatus DemuxerManager::CreateDemuxer(
+   }
+ 
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
++  if (hls_fallback_ && embedder_hls_demuxer_factory_ &&
++      embedder_hls_data_url_.is_valid()) {
++    // ArcMod: a playlist that WebKit plays itself.
++    std::unique_ptr<Demuxer> demuxer = embedder_hls_demuxer_factory_.Run(
++        embedder_hls_data_url_,
++        base::BindPostTaskToCurrentDefault(
++            base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
++                                weak_factory_.GetWeakPtr())));
++    if (demuxer) {
++      data_source_info_ = nullptr;
++      SetDemuxer(std::move(demuxer));
++      return std::move(on_demuxer_created)
++          .Run(demuxer_.get(), Pipeline::StartType::kNormal,
++               /*is_streaming=*/false, /*is_static=*/false);
++    }
++  }
+   if (hls_fallback_ || IsManifestDemuxerURL()) {
+     std::unique_ptr<Demuxer> demuxer;
+     std::tie(data_source_info_, demuxer) = CreateHlsDemuxer();
+diff --git a/media/filters/demuxer_manager.h b/media/filters/demuxer_manager.h
+index 3455c5c0a1..540d05de11 100644
+--- a/media/filters/demuxer_manager.h
++++ b/media/filters/demuxer_manager.h
+@@ -142,6 +142,19 @@ class MEDIA_EXPORT DemuxerManager {
+   bool IsLiveContent() const;
+   bool IsManifestDemuxerURL() const;
+ 
++  // ArcMod: the embedder's demuxer for an HLS playlist that the page wrote
++  // itself, in a data: URL, tried before Chromium's
++  // (//arc/third_party/compass/media/webkit: WebKit plays FairPlay's). HLS from
++  // the network stays Chromium's. Null if it doesn't take `url`.
++  using EmbedderHlsDemuxerFactory =
++      base::RepeatingCallback<std::unique_ptr<Demuxer>(
++          const GURL& url,
++          Demuxer::EncryptedMediaInitDataCB encrypted_media_init_data_cb)>;
++  // For the next DemuxerManager made on this thread (the player that the
++  // embedder is setting up): set just before, taken by its constructor.
++  static void SetNextEmbedderHlsDemuxerFactory(
++      EmbedderHlsDemuxerFactory factory);
++
+  private:
+   // Demuxer creation and helper methods
+   std::unique_ptr<Demuxer> CreateChunkDemuxer();
+@@ -206,6 +219,9 @@ class MEDIA_EXPORT DemuxerManager {
+   // Holds an optional demuxer that can be passed in at time of creation,
+   // which becomes the default demuxer to use.
+   std::unique_ptr<Demuxer> demuxer_override_;
++  EmbedderHlsDemuxerFactory embedder_hls_demuxer_factory_;
++  // ArcMod: see SetLoadedUrl().
++  GURL embedder_hls_data_url_;
+ 
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+   bool hls_fallback_ = false;
 diff --git a/media/mojo/clients/BUILD.gn b/media/mojo/clients/BUILD.gn
 index b0ccf8e6ad..8753c7905b 100644
 --- a/media/mojo/clients/BUILD.gn
@@ -649,15 +825,17 @@ index 20f4e5af60..83f03bd2f4 100644
  
    if (!EnsurePerfHistoryService(execution_context)) {
 diff --git a/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc b/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc
-index c37b7bd47c..17b7f166c5 100644
+index c37b7bd47c..050cd1e562 100644
 --- a/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc
 +++ b/third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc
-@@ -78,6 +78,12 @@ bool SanitizeInitData(media::EmeInitDataType init_data_type,
+@@ -78,6 +78,14 @@ bool SanitizeInitData(media::EmeInitDataType init_data_type,
        sanitized_init_data->assign(init_data.begin(), init_data.end());
        return true;
  
 +    case media::EmeInitDataType::SINF:
-+      // ArcMod: a sinf box for FairPlay (//arc/third_party/compass/media/webkit);
++    case media::EmeInitDataType::SKD:
++      // ArcMod: a sinf box or skd data for FairPlay
++      // (//arc/third_party/compass/media/webkit);
 +      // WebKit, which the CDM hands it to, checks it.
 +      sanitized_init_data->assign(init_data.begin(), init_data.end());
 +      return true;

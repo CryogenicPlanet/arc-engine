@@ -87,6 +87,8 @@ std::optional<std::string> InitDataTypeName(media::EmeInitDataType type) {
       return "webm";
     case media::EmeInitDataType::SINF:
       return "sinf";
+    case media::EmeInitDataType::SKD:
+      return "skd";
     default:
       return std::nullopt;
   }
@@ -189,7 +191,7 @@ void WebKitCdm::CreateSessionAndGenerateRequest(
   if (session_type != media::CdmSessionType::kTemporary || !type) {
     std::move(callback).Run(
         Failure(Exception::NOT_SUPPORTED_ERROR,
-                "Only temporary sessions with cenc, sinf, keyids or webm "
+                "Only temporary sessions with cenc, sinf, skd, keyids or webm "
                 "init data are supported."),
         "");
     return;

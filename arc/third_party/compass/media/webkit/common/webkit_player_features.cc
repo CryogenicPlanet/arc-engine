@@ -20,11 +20,17 @@ namespace {
 
 constexpr std::string_view kSafariSites[] = {
     "netflix.com",
+    "spotify.com",
 };
 
 BASE_FEATURE_PARAM(std::string, kTestSite, &kArcFairPlay, "test_site", "");
 
 }  // namespace
+
+bool IsFairPlayTestHost(std::string_view host) {
+  const std::string test_site = kTestSite.Get();
+  return !test_site.empty() && host == test_site;
+}
 
 bool IsFairPlayEnabled() {
   // macOS 14 or later: FairPlay's device identity is kept in a WebKit data
@@ -39,8 +45,7 @@ bool IsSafariSite(const GURL& url) {
     return false;
   }
   std::string_view host = url.host();
-  const std::string test_site = kTestSite.Get();
-  if (!test_site.empty() && host == test_site) {
+  if (IsFairPlayTestHost(host)) {
     return true;
   }
   // http too: http://netflix.com redirects to https, and that first request

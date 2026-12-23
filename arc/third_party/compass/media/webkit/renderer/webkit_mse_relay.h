@@ -37,6 +37,8 @@ class WebKitPlayerObserver {
   virtual void OnPlayerState(const mojom::WebKitPlayerState& state) = 0;
   virtual void OnPlayerEnded() = 0;
   virtual void OnPlayerError(const std::string& message) = 0;
+  // A playlist needs a key (WebKitUrlDemuxer): Safari's "webkitneedkey" data.
+  virtual void OnPlayerEncrypted(const std::vector<uint8_t>& init_data) {}
 };
 
 // One per ChunkDemuxer (it owns it), in pages whose MSE players go to WebKit
@@ -76,6 +78,10 @@ class WebKitMseRelay : public media::ChunkDemuxerObserver {
   void Seek(base::TimeDelta time, base::OnceClosure done);
   void SetVolume(float volume);
   void SetCdm(const base::UnguessableToken& cdm_id);
+
+  // Makes this the relay of a player that plays an HLS playlist itself
+  // (WebKitUrlDemuxer's). Before Attach().
+  void LoadPlaylist(std::string playlist);
 
   // media::ChunkDemuxerObserver:
   void OnAddId(const std::string& id,
@@ -146,6 +152,9 @@ class WebKitMseRelay : public media::ChunkDemuxerObserver {
     bool error;
   };
   struct UnmarkEndOfStream {};
+  struct Playlist {
+    std::string text;
+  };
   using Op = std::variant<AddSourceBuffer,
                           RemoveSourceBuffer,
                           Append,
@@ -156,7 +165,8 @@ class WebKitMseRelay : public media::ChunkDemuxerObserver {
                           SetGroupStartTimestamp,
                           SetDuration,
                           MarkEndOfStream,
-                          UnmarkEndOfStream>;
+                          UnmarkEndOfStream,
+                          Playlist>;
 
   // The ops kept so far, for tests.
   std::vector<Op> TakeCachedOpsForTesting();
@@ -170,6 +180,8 @@ class WebKitMseRelay : public media::ChunkDemuxerObserver {
 
   mutable base::Lock lock_;
   bool attached_ GUARDED_BY(lock_) = false;
+  // Set by LoadPlaylist().
+  bool for_playlist_ GUARDED_BY(lock_) = false;
   // Before Attach(): the ops, in order, and the bytes they hold per id.
   std::deque<Op> cache_ GUARDED_BY(lock_);
   std::map<std::string, size_t> cached_bytes_ GUARDED_BY(lock_);

@@ -130,10 +130,10 @@ index f0870ad97c..d5fa3e67c7 100644
      "web/modules/autofill/web_form_element_observer.h",
 diff --git a/third_party/blink/public/web/arc_renderer_policies.h b/third_party/blink/public/web/arc_renderer_policies.h
 new file mode 100644
-index 0000000000..dda8e01a11
+index 0000000000..eeacf01dda
 --- /dev/null
 +++ b/third_party/blink/public/web/arc_renderer_policies.h
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,26 @@
 +// Copyright 2026 ArcMod.
 +#ifndef THIRD_PARTY_BLINK_PUBLIC_WEB_ARC_RENDERER_POLICIES_H_
 +#define THIRD_PARTY_BLINK_PUBLIC_WEB_ARC_RENDERER_POLICIES_H_
@@ -149,9 +149,10 @@ index 0000000000..dda8e01a11
 +// What happened to a key session (EME) whose keys a page gave to a media element. Pages can't see these reports.
 +enum class ArcProtectedMediaEvent {
 +  kUsableKey,         // a license gave the session a key that plays
-+  kRefused,           // the CDM rejected the license, or no answer came for 10 s
++  kRefused,           // the CDM rejected the license
 +  kRestricted,        // a license came, but this screen or browser may not play any of its keys
 +  kClosedUnanswered,  // the page closed the session before its license came
++  kUnanswered,        // no license came for 10 s, though the computer is online
 +};
 +using ArcProtectedMediaCallback = void (*)(WebLocalFrame*, const WebString& key_system, ArcProtectedMediaEvent);
 +BLINK_EXPORT void SetArcProtectedMediaCallback(ArcProtectedMediaCallback callback);
@@ -314,7 +315,7 @@ index 235575b37b..596e366d6f 100644
                                       "Document PiP requires user activation");
      return;
 diff --git a/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc b/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc
-index 9027e96941..4e761523a0 100644
+index 9027e96941..d97b92fc38 100644
 --- a/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc
 +++ b/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc
 @@ -25,6 +25,7 @@
@@ -388,7 +389,15 @@ index 9027e96941..4e761523a0 100644
    DVLOG(MEDIA_KEY_SESSION_LOG_LEVEL) << __func__ << "(" << this << ")";
    CHECK(!execution_context->IsContextDestroyed());
    InstanceCounters::IncrementCounter(InstanceCounters::kMediaKeySessionCounter);
-@@ -801,6 +823,8 @@ ScriptPromise<IDLUndefined> MediaKeySession::update(
+@@ -548,6 +570,7 @@ ScriptPromise<IDLUndefined> MediaKeySession::generateRequest(
+                 "' is not supported."}));
+     return EmptyPromise();
+   }
++  arc_asked_by_element_ = init_data_type == media::EmeInitDataType::SKD;
+ 
+   // Log the usage of generateRequest().
+   EncryptedMediaUtils::ReportUsage(EmeApiType::kGenerateRequest,
+@@ -801,6 +824,8 @@ ScriptPromise<IDLUndefined> MediaKeySession::update(
    auto promise = resolver->Promise();
    SimpleResultPromise* result = MakeGarbageCollected<SimpleResultPromise>(
        resolver, config_, this, EmeApiType::kUpdate);
@@ -397,7 +406,7 @@ index 9027e96941..4e761523a0 100644
  
    // 6. Run the following steps asynchronously (done in updateTask())
    pending_actions_.push_back(
-@@ -986,6 +1010,10 @@ void MediaKeySession::OnSessionMessage(media::CdmMessageType message_type,
+@@ -986,6 +1011,10 @@ void MediaKeySession::OnSessionMessage(media::CdmMessageType message_type,
    switch (message_type) {
      case media::CdmMessageType::LICENSE_REQUEST:
        init->setMessageType(V8MediaKeyMessageType::Enum::kLicenseRequest);
@@ -408,7 +417,7 @@ index 9027e96941..4e761523a0 100644
        break;
      case media::CdmMessageType::LICENSE_RENEWAL:
        init->setMessageType(V8MediaKeyMessageType::Enum::kLicenseRenewal);
-@@ -1021,6 +1049,12 @@ void MediaKeySession::OnSessionClosed(media::CdmSessionClosedReason reason) {
+@@ -1021,6 +1050,12 @@ void MediaKeySession::OnSessionClosed(media::CdmSessionClosedReason reason) {
    if (closed_promise_->GetState() == ClosedPromise::kResolved)
      return;
  
@@ -421,7 +430,7 @@ index 9027e96941..4e761523a0 100644
    // 4. Set the session's closing or closed value to true.
    is_closed_ = true;
  
-@@ -1118,6 +1152,17 @@ void MediaKeySession::OnSessionKeysChange(
+@@ -1118,6 +1153,17 @@ void MediaKeySession::OnSessionKeysChange(
          .Record(execution_context->UkmRecorder());
    }
  
@@ -439,7 +448,7 @@ index 9027e96941..4e761523a0 100644
    // 5. Queue a task to fire a simple event named keystatuseschange
    //    at the session.
    Event* event = Event::Create(event_type_names::kKeystatuseschange);
-@@ -1160,9 +1205,36 @@ void MediaKeySession::ContextDestroyed() {
+@@ -1160,9 +1206,37 @@ void MediaKeySession::ContextDestroyed() {
    session_.reset();
    is_closed_ = true;
    action_timer_.Stop();
@@ -450,7 +459,8 @@ index 9027e96941..4e761523a0 100644
 +void MediaKeySession::ReportArcProtectedMedia(ArcProtectedMediaEvent event) {
 +  ArcProtectedMediaCallback callback = GetArcProtectedMediaCallback();
 +  // Pages also ask for keys without playing anything, for example to identify the browser.
-+  if (!callback || !media_keys_ || !media_keys_->ArcUsedByMediaElement()) {
++  // For an HLS playlist's key ("skd") a media element asked, though it may only get its MediaKeys later.
++  if (!callback || !media_keys_ || (!arc_asked_by_element_ && !media_keys_->ArcUsedByMediaElement())) {
 +    return;
 +  }
 +  if (event == ArcProtectedMediaEvent::kRefused) {
@@ -469,14 +479,14 @@ index 9027e96941..4e761523a0 100644
 +void MediaKeySession::ArcLicenseTimerFired(TimerBase*) {
 +  // Offline, no license can come from anywhere.
 +  if (arc_license_pending_ && !is_closing_ && !is_closed_ && GetNetworkStateNotifier().OnLine()) {
-+    ReportArcProtectedMedia(ArcProtectedMediaEvent::kRefused);
++    ReportArcProtectedMedia(ArcProtectedMediaEvent::kUnanswered);
 +  }
 +}
 +
  void MediaKeySession::Trace(Visitor* visitor) const {
    visitor->Trace(async_event_queue_);
    visitor->Trace(pending_actions_);
-@@ -1170,6 +1242,7 @@ void MediaKeySession::Trace(Visitor* visitor) const {
+@@ -1170,6 +1244,7 @@ void MediaKeySession::Trace(Visitor* visitor) const {
    visitor->Trace(key_statuses_map_);
    visitor->Trace(closed_promise_);
    visitor->Trace(action_timer_);
@@ -485,7 +495,7 @@ index 9027e96941..4e761523a0 100644
    ExecutionContextLifecycleObserver::Trace(visitor);
  }
 diff --git a/third_party/blink/renderer/modules/encryptedmedia/media_key_session.h b/third_party/blink/renderer/modules/encryptedmedia/media_key_session.h
-index 2ff991c84c..3604690db3 100644
+index 2ff991c84c..3af47315df 100644
 --- a/third_party/blink/renderer/modules/encryptedmedia/media_key_session.h
 +++ b/third_party/blink/renderer/modules/encryptedmedia/media_key_session.h
 @@ -32,6 +32,7 @@
@@ -513,12 +523,13 @@ index 2ff991c84c..3604690db3 100644
    // The following perform the asynchronous part of the command referenced.
    void GenerateRequestTask(ContentDecryptionModuleResult*,
                             media::EmeInitDataType,
-@@ -180,6 +186,10 @@ class MODULES_EXPORT MediaKeySession final
+@@ -180,6 +186,11 @@ class MODULES_EXPORT MediaKeySession final
  
    HeapDeque<Member<PendingAction>> pending_actions_;
    HeapTaskRunnerTimer<MediaKeySession> action_timer_;
 +
 +  bool arc_license_pending_ = false;
++  bool arc_asked_by_element_ = false;
 +  bool arc_reported_refusal_ = false;
 +  HeapTaskRunnerTimer<MediaKeySession> arc_license_timer_;
  };

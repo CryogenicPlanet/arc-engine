@@ -23,10 +23,13 @@
 #include "arc/third_party/compass/media/webkit/renderer/webkit_cdm_factory.h"
 #include "arc/third_party/compass/media/webkit/renderer/webkit_mse_relay.h"
 #include "arc/third_party/compass/media/webkit/renderer/webkit_renderer.h"
+#include "arc/third_party/compass/media/webkit/renderer/webkit_url_demuxer.h"
 #include "media/base/cdm_context.h"
 #include "media/base/renderer_factory_selector.h"
 #include "media/filters/chunk_demuxer.h"
+#include "media/filters/demuxer_manager.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/data_url.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -36,6 +39,24 @@ namespace {
 
 std::unique_ptr<media::ChunkDemuxerObserver> CreateRelay() {
   return std::make_unique<WebKitMseRelay>();
+}
+
+// An HLS playlist that the page wrote itself and gave a media element: WebKit
+// plays it, because Chromium's HLS demuxer can't decrypt FairPlay's. The
+// browser checks the site and the playlist.
+std::unique_ptr<media::Demuxer> CreateUrlDemuxer(
+    BindInterfaceCallback bind_interface,
+    const GURL& url,
+    media::Demuxer::EncryptedMediaInitDataCB encrypted_media_init_data_cb) {
+  std::string mime_type, charset, playlist;
+  if (!net::DataURL::Parse(url, &mime_type, &charset, &playlist)) {
+    return nullptr;
+  }
+  mojo::PendingRemote<mojom::WebKitPlayerFactory> factory;
+  bind_interface.Run(factory.InitWithNewPipeAndPassReceiver());
+  return std::make_unique<WebKitUrlDemuxer>(
+      std::move(playlist), std::move(factory),
+      std::move(encrypted_media_init_data_cb));
 }
 
 base::Lock& FairPlayCdmsLock() {
@@ -73,8 +94,13 @@ void AddRendererFactory(media::RendererFactorySelector* selector,
   if (url.SchemeIs(url::kBlobScheme) && safari_page) {
     InstallRelays();
   }
+  // For the player about to be made, on this thread and right after this.
+  if (safari_page) {
+    media::DemuxerManager::SetNextEmbedderHlsDemuxerFactory(
+        base::BindRepeating(&CreateUrlDemuxer, bind_interface));
+  }
   // The pipeline picks it for FairPlay's CDMs (CdmRequiresEmbedderRenderer(),
-  // media/base/pipeline_impl.cc), and nothing else does.
+  // media/base/pipeline_impl.cc) and for WebKitUrlDemuxer, and nothing else does.
   selector->AddConditionalFactory(
       media::RendererType::kContentEmbedderDefined,
       std::make_unique<WebKitRendererFactory>(std::move(bind_interface)),

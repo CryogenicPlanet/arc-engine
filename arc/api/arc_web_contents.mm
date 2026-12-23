@@ -427,11 +427,11 @@ void InstallNavigationPolicyHook() {
       base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
   // ArcMod's app side shows the site in Safari's engine instead, as for a refused license.
   compass::webkit::WebKitPlayerFactoryImpl::SetFailedCallback(
-      base::BindRepeating([](content::WebContents* contents) {
+      base::BindRepeating([](content::WebContents* contents, bool unsure) {
         [NSNotificationCenter.defaultCenter
             postNotificationName:@"ArcModProtectedMediaFailed"
                           object:[ArcWebContents wrapperForWebContents:contents]
-                        userInfo:@{@"keySystem" : @(compass::webkit::kFairPlayKeySystem), @"gaveUp" : @NO}];
+                        userInfo:@{@"keySystem" : @(compass::webkit::kFairPlayKeySystem), @"gaveUp" : @(unsure)}];
       }));
 }
 

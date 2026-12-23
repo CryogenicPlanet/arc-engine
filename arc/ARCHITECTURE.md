@@ -82,7 +82,7 @@ Never leave a lookup returning null where Chrome dereferences it: that's a crash
 ## FairPlay (`arc/third_party/compass/`)
 
 Off unless `--enable-features=ArcFairPlay` is given (ArcMod's switch adds it); macOS 14 or later. The code comes from
-Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: Netflix), and nowhere else:
+Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: Netflix and Spotify), and nowhere else:
 
 - **Identity.** The tab sees Safari's user agent, sends no client hints, and has Safari's `navigator.vendor` and
   `WebKitMediaKeys`. A throttle restarts a navigation that a redirect takes on or off the list, so the first request
@@ -93,9 +93,16 @@ Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: N
 - **Playback.** The page's MediaSource and MediaKeys calls go over Mojo to a hidden WKWebView, one per document, that
   plays them with Apple's FairPlay. Decryption stays in WebKit's processes. The GPU process shows its layer where the
   page draws its video, so the page's own controls and captions are on top.
-- **Failure.** `ArcModProtectedMediaFailed` is posted with key system `com.apple.fps`, and ArcMod shows the site in its
-  own Safari view instead. A player that closes three sessions without answering them may be skipping, so then ArcMod
-  asks (`gaveUp`). When Chromium's GPU process dies, the page may need a reload to show the picture again.
+- **Playlists.** Spotify writes an HLS playlist for each track and gives it to a media element. Chromium can't decrypt
+  those, so the hidden WKWebView plays them. The browser process first writes the playlist again from its parts
+  (`webkit_playlist.h`), and refuses one with anything but media on public https hosts and FairPlay's own keys. A host
+  name that leads to a local address isn't caught. Playlists from the network still play in Chromium. The sound of a
+  playlist doesn't go through the page's Web Audio, so Spotify's loudness levelling has no effect.
+- **Failure.** `ArcModProtectedMediaFailed` is posted with key system `com.apple.fps`, and ArcMod shows the site in
+  its own Safari view instead. A player that closes three sessions without answering them may be skipping, so then
+  ArcMod asks (`gaveUp`). It also asks when no license comes for 10 seconds, or when three playlists fail and none
+  played for 30 seconds in between: WebKit accepts any license, and only fails where a track's protected part starts.
+  When Chromium's GPU process dies, the page may need a reload to show the picture again.
 
 License messages and keys are never logged. For tests, `ArcFairPlay:test_site/127.0.0.1` adds one more host.
 

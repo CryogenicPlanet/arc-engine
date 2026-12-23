@@ -46,7 +46,14 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
                    const std::optional<base::UnguessableToken>& cdm_id,
                    content::WebContents* web_contents,
                    base::OnceClosure on_disconnect,
-                   base::OnceClosure on_failed);
+                   base::OnceClosure on_failed,
+                   // For a playlist, whose errors end one track: called with
+                   // whether it plays or erred, instead of `on_failed`. WebKit
+                   // takes any license, and fails once it needs the key, which
+                   // can be some seconds into a track (the start of Spotify's
+                   // isn't protected). So it plays once it has for 30 s, or to
+                   // its end.
+                   base::RepeatingCallback<void(bool plays)> on_playlist);
   WebKitPlayerImpl(const WebKitPlayerImpl&) = delete;
   WebKitPlayerImpl& operator=(const WebKitPlayerImpl&) = delete;
   ~WebKitPlayerImpl() override;
@@ -83,6 +90,7 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   void Seek(base::TimeDelta time, SeekCallback callback) override;
   void SetVolume(float volume) override;
   void SetCdm(const base::UnguessableToken& cdm_id) override;
+  void LoadPlaylist(mojo_base::BigBuffer playlist) override;
 
   // WebKitPlayerPage::Client:
   void OnPageMessage(const std::string& op,
@@ -111,6 +119,10 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
       base::UnguessableToken::Create();
 
   base::OnceClosure on_failed_;
+  base::RepeatingCallback<void(bool plays)> on_playlist_;
+  static constexpr double kPlaylistPlays = 30;
+  double playlist_time_ = 0;
+  double playlist_played_ = 0;
   int next_seek_ = 0;
   std::map<int, SeekCallback> seeks_;
   // Whether the player told the tab it's audible (AudibleTab).

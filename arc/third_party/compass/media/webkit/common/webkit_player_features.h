@@ -5,6 +5,8 @@
 #ifndef ARC_THIRD_PARTY_COMPASS_MEDIA_WEBKIT_COMMON_WEBKIT_PLAYER_FEATURES_H_
 #define ARC_THIRD_PARTY_COMPASS_MEDIA_WEBKIT_COMMON_WEBKIT_PLAYER_FEATURES_H_
 
+#include <string_view>
+
 #include "base/component_export.h"
 #include "base/feature_list.h"
 
@@ -28,6 +30,10 @@ COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON) bool IsFairPlayEnabled();
 // "test_site" parameter.
 COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
 bool IsSafariSite(const GURL& url);
+
+// Whether `host` is the feature's "test_site".
+COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
+bool IsFairPlayTestHost(std::string_view host);
 
 inline constexpr char kFairPlayKeySystem[] = "com.apple.fps";
 

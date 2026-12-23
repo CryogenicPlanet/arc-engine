@@ -27,6 +27,7 @@
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/network_change_notifier.h"
 
 namespace compass::webkit {
 
@@ -69,19 +70,20 @@ std::optional<std::string> DataStoreIdFor(content::BrowserContext* context) {
 }
 
 // In a task of its own: the embedder may put something else in the page's place.
-void ReportFailedFor(content::RenderFrameHost& render_frame_host) {
+void ReportFailedFor(content::RenderFrameHost& render_frame_host,
+                     bool unsure = false) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(
-          [](content::WeakDocumentPtr document) {
+          [](content::WeakDocumentPtr document, bool unsure) {
             content::RenderFrameHost* rfh = document.AsRenderFrameHostIfValid();
             // A document on its way out has nothing left to show another way.
             if (rfh && rfh->IsActive() && GetFailedCallback()) {
               GetFailedCallback().Run(
-                  content::WebContents::FromRenderFrameHost(rfh));
+                  content::WebContents::FromRenderFrameHost(rfh), unsure);
             }
           },
-          render_frame_host.GetWeakDocumentPtr()));
+          render_frame_host.GetWeakDocumentPtr(), unsure));
 }
 
 // The document's FairPlay CDMs, by id. They belong to the document, not to
@@ -109,6 +111,16 @@ class DocumentCdms : public content::DocumentUserData<DocumentCdms> {
 
   void Remove(const base::UnguessableToken& id) { cdms.erase(id); }
   void ReportFailed() { ReportFailedFor(render_frame_host()); }
+  // One track that fails is the site's to skip. Several with none played
+  // between them are for the embedder. Offline, they all fail.
+  void OnPlaylist(bool plays) {
+    if (plays) {
+      failed_playlists_ = 0;
+    } else if (!net::NetworkChangeNotifier::IsOffline() &&
+               ++failed_playlists_ == kMaxFailedPlaylists) {
+      ReportFailedFor(render_frame_host(), /*unsure=*/true);
+    }
+  }
   base::WeakPtr<DocumentCdms> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
   }
@@ -119,7 +131,10 @@ class DocumentCdms : public content::DocumentUserData<DocumentCdms> {
   friend class content::DocumentUserData<DocumentCdms>;
   DOCUMENT_USER_DATA_KEY_DECL();
 
+  static constexpr int kMaxFailedPlaylists = 3;
+
   scoped_refptr<WebKitPlayerPage> page_;
+  int failed_playlists_ = 0;
 
   base::WeakPtrFactory<DocumentCdms> weak_factory_{this};
 };
@@ -166,9 +181,12 @@ void WebKitPlayerFactoryImpl::CreatePlayer(
     mojo::PendingReceiver<mojom::WebKitPlayer> player,
     mojo::PendingRemote<mojom::WebKitPlayerClient> client,
     const std::optional<base::UnguessableToken>& cdm_id,
+    bool for_playlist,
     CreatePlayerCallback callback) {
   VLOG(1) << "WebKit player factory: CreatePlayer cdm="
-          << (cdm_id ? cdm_id->ToString() : "none");
+          << (cdm_id ? cdm_id->ToString() : "none")
+          << " playlist=" << for_playlist;
+  base::RepeatingCallback<void(bool)> on_playlist;
   scoped_refptr<WebKitPlayerPage> page;
   if (cdm_id) {
     // Only this document's CDMs; its page, where their keys are.
@@ -180,6 +198,14 @@ void WebKitPlayerFactoryImpl::CreatePlayer(
         page = it->second->page();
       }
     }
+  } else if (for_playlist && IsWebKitPlayerSiteFor(&render_frame_host()) &&
+             IsSafariSite(render_frame_host().GetLastCommittedURL())) {
+    // The document's page, where the CDMs that its keys come from are.
+    DocumentCdms* document_cdms =
+        DocumentCdms::GetOrCreateForCurrentDocument(&render_frame_host());
+    page = document_cdms->GetPage();
+    on_playlist = base::BindRepeating(&DocumentCdms::OnPlaylist,
+                                      document_cdms->GetWeakPtr());
   }
   // A CDM's page whose WebKit ended can't play: the element errs, and the
   // site's player starts over with new MediaKeys (a new page).
@@ -196,7 +222,8 @@ void WebKitPlayerFactoryImpl::CreatePlayer(
                      // `this` owns the player.
                      base::Unretained(this), id),
       base::BindOnce(&WebKitPlayerFactoryImpl::ReportFailed,
-                     weak_factory_.GetWeakPtr()));
+                     weak_factory_.GetWeakPtr()),
+      std::move(on_playlist));
   GetExternalLayerRegistry().Register(impl->overlay_plane_id(),
                                       impl->ca_context_id());
   std::move(callback).Run(impl->overlay_plane_id());

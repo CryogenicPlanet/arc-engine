@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "arc/third_party/compass/media/webkit/renderer/webkit_renderer_hooks.h"
+#include "arc/third_party/compass/media/webkit/renderer/webkit_url_demuxer.h"
 #include "media/base/cdm_context.h"
 #include "media/base/demuxer.h"
 #include "media/base/media_resource.h"
@@ -43,12 +44,20 @@ void WebKitRenderer::Initialize(media::MediaResource* media_resource,
   client_ = client;
   // The pipeline's media resource is its demuxer.
   auto* demuxer = static_cast<media::Demuxer*>(media_resource);
+  if (WebKitUrlDemuxer* url_demuxer = WebKitUrlDemuxer::FromDemuxer(demuxer)) {
+    // Its demuxer made the player, which this takes over.
+    url_demuxer_ = url_demuxer->GetWeakPtr();
+    relay_ = url_demuxer->relay();
+    std::move(init_cb).Run(media::PIPELINE_OK);
+    AttachIfNeeded();
+    return;
+  }
   if (demuxer->GetDemuxerType() == media::DemuxerType::kChunkDemuxer) {
     relay_ = WebKitMseRelay::FromChunkDemuxer(
         static_cast<media::ChunkDemuxer*>(demuxer));
   }
   if (!relay_) {
-    LOG(ERROR) << "WebKitRenderer: not an MSE stream with a relay";
+    LOG(ERROR) << "WebKitRenderer: neither an MSE stream with a relay nor a playlist";
     std::move(init_cb).Run(media::PIPELINE_ERROR_INITIALIZATION_FAILED);
     return;
   }
@@ -197,6 +206,9 @@ void WebKitRenderer::OnPlayerReady(
 void WebKitRenderer::OnPlayerState(const mojom::WebKitPlayerState& state) {
   VLOG(2) << __func__ << " t=" << state.media_time << " rate=" << state.rate
           << " have_enough=" << state.have_enough;
+  if (url_demuxer_) {
+    url_demuxer_->OnPlayerState(state);  // Duration changes.
+  }
   have_enough_ = state.have_enough;
   if (state.natural_size != natural_size_ && !state.natural_size.IsEmpty()) {
     natural_size_ = state.natural_size;
@@ -253,6 +265,12 @@ void WebKitRenderer::OnPlayerEnded() {
 
 void WebKitRenderer::OnPlayerError(const std::string& message) {
   client_->OnError(media::PIPELINE_ERROR_DECODE);
+}
+
+void WebKitRenderer::OnPlayerEncrypted(const std::vector<uint8_t>& init_data) {
+  if (url_demuxer_) {
+    url_demuxer_->OnPlayerEncrypted(init_data);
+  }
 }
 
 void WebKitRenderer::PaintHoleFrame() {

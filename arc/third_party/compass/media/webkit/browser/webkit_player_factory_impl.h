@@ -43,9 +43,11 @@ class WebKitPlayerFactoryImpl
 
   // Called when a page's FairPlay stops working: no page or player could be
   // made, WebKit's process ended, or its video failed. The embedder can show
-  // the site another way.
+  // the site another way. `unsure`: several playlists in a row failed, which
+  // could also be the site's doing.
   using FailedCallback =
-      base::RepeatingCallback<void(content::WebContents* web_contents)>;
+      base::RepeatingCallback<void(content::WebContents* web_contents,
+                                   bool unsure)>;
   static void SetFailedCallback(FailedCallback callback);
 
   // Through base::MakeSelfDeleting() (Create()).
@@ -61,6 +63,7 @@ class WebKitPlayerFactoryImpl
   void CreatePlayer(mojo::PendingReceiver<mojom::WebKitPlayer> player,
                     mojo::PendingRemote<mojom::WebKitPlayerClient> client,
                     const std::optional<base::UnguessableToken>& cdm_id,
+                    bool for_playlist,
                     CreatePlayerCallback callback) override;
   void IsWebKitPlayerSite(IsWebKitPlayerSiteCallback callback) override;
   void CreateCdm(CreateCdmCallback callback) override;

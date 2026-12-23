@@ -34,6 +34,8 @@ class VideoRendererSink;
 
 namespace compass::webkit {
 
+class WebKitUrlDemuxer;
+
 // The media::Renderer of an MSE player that plays in WebKit
 //. The pipeline
 // drives it as any renderer; it drives the WebKit player through the
@@ -71,6 +73,7 @@ class WebKitRenderer : public media::Renderer, public WebKitPlayerObserver {
   void OnPlayerState(const mojom::WebKitPlayerState& state) override;
   void OnPlayerEnded() override;
   void OnPlayerError(const std::string& message) override;
+  void OnPlayerEncrypted(const std::vector<uint8_t>& init_data) override;
 
  private:
   // Makes (or finds) the WebKit player, once: at the first
@@ -88,6 +91,8 @@ class WebKitRenderer : public media::Renderer, public WebKitPlayerObserver {
   mojo::PendingRemote<mojom::WebKitPlayerFactory> factory_;
   raw_ptr<media::RendererClient> client_ = nullptr;
   raw_ptr<WebKitMseRelay> relay_ = nullptr;
+  // A playlist's demuxer, which owns `relay_`.
+  base::WeakPtr<WebKitUrlDemuxer> url_demuxer_;
 
   bool attached_ = false;
   std::optional<base::UnguessableToken> cdm_id_;

@@ -6,9 +6,15 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <set>
 #include <utility>
+#include <vector>
 
+#include "arc/third_party/compass/media/webkit/browser/webkit_playlist.h"
+#include "base/base64.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
@@ -51,12 +57,14 @@ WebKitPlayerImpl::WebKitPlayerImpl(
     const std::optional<base::UnguessableToken>& cdm_id,
     content::WebContents* web_contents,
     base::OnceClosure on_disconnect,
-    base::OnceClosure on_failed)
+    base::OnceClosure on_failed,
+    base::RepeatingCallback<void(bool plays)> on_playlist)
     : content::WebContentsObserver(web_contents),
       page_(std::move(page)),
       receiver_(this, std::move(receiver)),
       client_(std::move(client)),
-      on_failed_(std::move(on_failed)) {
+      on_failed_(std::move(on_failed)),
+      on_playlist_(std::move(on_playlist)) {
   const bool taken_over = page_->player();
   page_->set_player(this);
   receiver_.set_disconnect_handler(std::move(on_disconnect));
@@ -168,6 +176,22 @@ void WebKitPlayerImpl::SetCdm(const base::UnguessableToken& cdm_id) {
                                                       cdm_id.ToString()));
 }
 
+void WebKitPlayerImpl::LoadPlaylist(mojo_base::BigBuffer playlist) {
+  std::optional<std::string> checked =
+      on_playlist_ ? CheckPlaylist(base::as_string_view(playlist))
+                   : std::nullopt;
+  if (!checked) {
+    client_->OnError("a playlist that isn't allowed");
+    if (on_playlist_) {
+      on_playlist_.Run(false);
+    }
+    return;
+  }
+  Relay(base::DictValue().Set("op", "load").Set(
+      "url", "data:application/vnd.apple.mpegurl;base64," +
+                 base::Base64Encode(*checked)));
+}
+
 void WebKitPlayerImpl::OnPageGone() {
   SetAudible(false);
   Fail("WebKit's web content process ended");
@@ -198,6 +222,22 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
         message.FindDouble("totalFrames").value_or(0));
     state->dropped_video_frames = static_cast<uint32_t>(
         message.FindDouble("droppedFrames").value_or(0));
+    // A number, or "NaN" or "Infinity", which JSON doesn't have.
+    state->duration = message.FindDouble("duration").value_or(
+        std::numeric_limits<double>::quiet_NaN());
+    if (const std::string* duration = message.FindString("duration");
+        duration && *duration == "Infinity") {
+      state->duration = std::numeric_limits<double>::infinity();
+    }
+    // Seeks jump further.
+    const double moved = state->media_time.InSecondsF() - playlist_time_;
+    playlist_time_ = state->media_time.InSecondsF();
+    if (on_playlist_ && state->rate > 0 && moved > 0 && moved < 2) {
+      playlist_played_ += moved;
+      if (playlist_played_ > kPlaylistPlays) {
+        on_playlist_.Run(true);
+      }
+    }
     SetAudible(message.FindBool("audible").value_or(false));
     client_->OnStateChange(std::move(state));
   } else if (op == "seeked") {
@@ -208,11 +248,28 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
       seeks_.erase(it);
       std::move(callback).Run();
     }
+  } else if (op == "encrypted") {
+    const std::string* data = message.FindString("data");
+    std::optional<std::vector<uint8_t>> bytes =
+        data ? base::Base64Decode(*data) : std::nullopt;
+    if (bytes && !bytes->empty()) {
+      client_->OnEncrypted(std::move(*bytes));
+    }
   } else if (op == "ended") {
     client_->OnEnded();
+    if (on_playlist_) {
+      on_playlist_.Run(true);
+    }
   } else if (op == "error") {
     const std::string* text = message.FindString("message");
-    Fail(text ? *text : "error");
+    if (!on_playlist_) {
+      Fail(text ? *text : "error");
+      return;
+    }
+    client_->OnError(text ? *text : "error");
+    if (!message.FindBool("network").value_or(false)) {
+      on_playlist_.Run(false);
+    }
   }
 }
 
