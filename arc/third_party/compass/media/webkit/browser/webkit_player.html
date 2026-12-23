@@ -55,8 +55,13 @@ function newMediaSource() {
 // (cdm.create with "skd").
 let playlist = false;
 const legacyKeys = new Map();  // CDM id -> WebKitMediaKeys
-const legacySessions = new Map();  // our session id -> {session, cdm}
-function loadPlaylist(url) {
+// our session id -> {session, cdm, request, keyId, generation}
+const legacySessions = new Map();
+// For a playlist that is loaded once more: the generation that its sessions are
+// from.
+let loadedBefore = null;
+function loadPlaylist(url, before) {
+  loadedBefore = before ?? null;
   buffers = new Map();
   mediaSource = null;
   opened = Promise.resolve();
@@ -70,7 +75,7 @@ function dropPlaylist() {
   playlist = false;
 }
 video.addEventListener('webkitneedkey', (e) => {
-  if (playlist && e.initData) {
+  if (playlist && e.initData && !renewLegacySession(new Uint8Array(e.initData))) {
     post({op: 'encrypted', data: base64.encode(e.initData)});
   }
 });
@@ -97,10 +102,42 @@ function unpackLegacyRequest(bytes) {
 
 function createLegacySession(m) {
   const request = unpackLegacyRequest(base64.decode(m.data));
-  let keys = legacyKeys.get(m.cdm);
+  const id = `fps-${nextSession++}`;
+  // These sessions name no keys: one per session, for Chromium's statuses.
+  const keyId = base64.encode(new Uint8Array(16).fill(nextSession & 0xff));
+  openLegacySession(id, {cdm: m.cdm, request, keyId});
+  return {session: id};
+}
+
+// The key request of a playlist that is loaded once more: the page's session
+// asks for its license again, as for a renewal. Its player already had its one
+// "webkitneedkey" (Spotify's stops listening after the first).
+function renewLegacySession(initData) {
+  if (loadedBefore === null) {
+    return false;
+  }
+  for (const [id, of] of legacySessions) {
+    if (of.generation === loadedBefore &&
+        initData.every((byte, i) => of.request.initData[i] === byte)) {
+      try {
+        // WebKit never answers a second request for a key that its MediaKeys
+        // already asked for.
+        legacyKeys.delete(of.cdm);
+        openLegacySession(id, of);
+      } catch (e) {
+        fail(e);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function openLegacySession(id, {cdm, request, keyId}) {
+  let keys = legacyKeys.get(cdm);
   if (!keys) {
     keys = new WebKitMediaKeys(request.keySystem);
-    legacyKeys.set(m.cdm, keys);
+    legacyKeys.set(cdm, keys);
   }
   // Sites take new keys for each track.
   if (playlist && video.webkitKeys !== keys) {
@@ -110,22 +147,22 @@ function createLegacySession(m) {
   if (!session) {
     throw new Error('createSession() made no session');
   }
-  const id = `fps-${nextSession++}`;
-  const cdm = m.cdm;
-  legacySessions.set(id, {session, cdm});
-  // These sessions name no keys: one per session, for Chromium's statuses.
-  const keyId = base64.encode(new Uint8Array(16).fill(nextSession & 0xff));
-  session.addEventListener('webkitkeymessage', (e) => post({
-    op: 'cdm.message', cdm, session: id, type: 'license-request',
-    data: base64.encode(e.message),
+  legacySessions.set(id, {session, cdm, request, keyId, generation});
+  // Not from the one before a renewal.
+  const tell = (message) => {
+    if (legacySessions.get(id)?.session === session) {
+      post({cdm, session: id, ...message});
+    }
+  };
+  session.addEventListener('webkitkeymessage', (e) => tell({
+    op: 'cdm.message', type: 'license-request', data: base64.encode(e.message),
   }));
-  session.addEventListener('webkitkeyadded', () => post({
-    op: 'cdm.keys', cdm, session: id, keys: [[keyId, 'usable']],
+  session.addEventListener('webkitkeyadded', () => tell({
+    op: 'cdm.keys', keys: [[keyId, 'usable']],
   }));
-  session.addEventListener('webkitkeyerror', () => post({
-    op: 'cdm.keys', cdm, session: id, keys: [[keyId, 'internal-error']],
+  session.addEventListener('webkitkeyerror', () => tell({
+    op: 'cdm.keys', keys: [[keyId, 'internal-error']],
   }));
-  return {session: id};
 }
 
 newMediaSource();
@@ -403,7 +440,7 @@ window.relay = (m) => {
   // Playback isn't queued: a seek waits for data the queue brings.
   switch (m.op) {
     case 'load':
-      loadPlaylist(m.url);
+      loadPlaylist(m.url, m.before);
       return;
     case 'rate':
       if (m.rate === 0) {

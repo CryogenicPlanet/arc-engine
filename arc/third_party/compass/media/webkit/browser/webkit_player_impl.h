@@ -115,6 +115,10 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   // Whether the page is still this player's (a newer player took it over).
   bool HasPage() const { return page_->player() == this; }
   void TakePage();
+  // For a playlist that lost the page while it was paused, and plays again.
+  bool TakePageBack();
+  // While it has no page, it's paused where it was, and can go on.
+  void SendPaused();
   void LoadCheckedPlaylist();
   void ReportPlaylistFailed();
   void SetAudible(bool audible);
@@ -134,8 +138,16 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   base::OnceClosure on_failed_;
   base::RepeatingCallback<void(bool plays)> on_playlist_;
   const GURL playlist_page_;
-  // The checked playlist's data: URL, until there's a page to load it.
+  // The checked playlist's data: URL. Loaded once there's a page, and again
+  // when the player takes the page back.
   std::string playlist_url_;
+  // The page's generation() when it was loaded last.
+  std::optional<int> loaded_generation_;
+  // The last state in which it could play.
+  mojom::WebKitPlayerStatePtr ready_state_;
+  // The seek to where it was, after it took the page back.
+  int resume_seek_ = -1;
+  std::optional<float> volume_;
   // Each playlist counts once.
   bool playlist_failed_ = false;
   // A newer player has the page.
