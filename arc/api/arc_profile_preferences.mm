@@ -5,6 +5,7 @@
 #include <array>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
@@ -16,8 +17,10 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/os_crypt/common/os_crypt_switches.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/pref_value_store.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
@@ -393,5 +396,21 @@ void AfterInitialSearchUpdate(Profile* profile, base::OnceClosure callback) {
   }
   service->SetUserSelectedDefaultSearchProvider(native);
   return YES;
+}
+// ArcMod's own addition, for the live checks: the names of the settings that aren't at their default, whoever set them.
+// Chromium's own UI code changes some by itself, for a UI that Arc doesn't have. Settings can hold addresses and account
+// names, so this gives a value only for on/off switches, and nothing at all outside a test build.
+- (NSDictionary<NSString*, id>*)arcmodChangedSettings {
+  Profile* profile = ArcProfileFrom(_owner);
+  if (!profile || !base::CommandLine::ForCurrentProcess()->HasSwitch(os_crypt::switches::kUseMockKeychain)) {
+    return nil;
+  }
+  NSMutableDictionary<NSString*, id>* changed = [NSMutableDictionary dictionary];
+  for (const auto& setting : profile->GetPrefs()->GetPreferencesValueAndStore()) {
+    if (setting.store == PrefValueStore::DEFAULT_STORE) { continue; }
+    changed[ArcNSString(setting.name)] =
+        setting.value.is_bool() ? @(static_cast<BOOL>(setting.value.GetBool())) : [NSNull null];
+  }
+  return changed;
 }
 @end
