@@ -607,7 +607,7 @@ index eac49f0f41..da5e239f0b 100644
  }
  
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
-index 998985a64a..21a97d2125 100644
+index 998985a64a..fb6e1003ef 100644
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
 @@ -4,6 +4,8 @@
@@ -673,7 +673,7 @@ index 998985a64a..21a97d2125 100644
    SessionID inspected_browser_session_id = SessionID::InvalidValue();
  #if BUILDFLAG(IS_ANDROID)
    // Docking is not supported yet.
-@@ -1482,13 +1510,18 @@ DevToolsWindow* DevToolsWindow::Create(
+@@ -1482,13 +1510,19 @@ DevToolsWindow* DevToolsWindow::Create(
          GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
              inspected_web_contents);
  #if BUILDFLAG(IS_MAC)
@@ -686,15 +686,16 @@ index 998985a64a..21a97d2125 100644
      DevtoolsUIController* devtools_ui_controller =
          browser ? DevtoolsUIController::From(browser) : nullptr;
 -    if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {
-+    // Like Arc's engine, a page without a tab strip, as in Little Arc, gets
-+    // DevTools in a window of its own.
-+    if (placed_by_app ? !browser
++    // Like Arc's engine, a page outside an ordinary window, as in Little Arc,
++    // gets DevTools in a window of its own.
++    if (placed_by_app ? !browser || browser->GetType() !=
++                                        BrowserWindowInterface::TYPE_NORMAL
 +                      : !devtools_ui_controller ||
 +                            !devtools_ui_controller->CanDockDevtools()) {
        can_dock = false;
      }
    }
-@@ -1497,6 +1530,9 @@ DevToolsWindow* DevToolsWindow::Create(
+@@ -1497,6 +1531,9 @@ DevToolsWindow* DevToolsWindow::Create(
    // Create WebContents with devtools.
    GURL url(GetDevToolsURL(profile, frontend_type, frontend_url, can_dock, panel,
                            has_other_clients, browser_connection));
@@ -704,7 +705,7 @@ index 998985a64a..21a97d2125 100644
    std::unique_ptr<WebContents> main_web_contents =
        WebContents::Create(WebContents::CreateParams(profile));
    main_web_contents->GetController().LoadURL(
-@@ -1511,10 +1547,12 @@ DevToolsWindow* DevToolsWindow::Create(
+@@ -1511,10 +1548,12 @@ DevToolsWindow* DevToolsWindow::Create(
    if (!settings.empty()) {
      SetPreferencesFromJson(profile, settings);
    }
@@ -721,7 +722,7 @@ index 998985a64a..21a97d2125 100644
  }
  
  // static
-@@ -1683,6 +1721,12 @@ WebContents* DevToolsWindow::AddNewContents(
+@@ -1683,6 +1722,12 @@ WebContents* DevToolsWindow::AddNewContents(
        toolbox_web_contents_->GetRenderWidgetHostView()->SetSize(size);
      }
      UpdateBrowserWindow();
@@ -734,7 +735,7 @@ index 998985a64a..21a97d2125 100644
      return nullptr;
    }
  
-@@ -1749,7 +1793,7 @@ void DevToolsWindow::CloseContents(WebContents* source) {
+@@ -1749,7 +1794,7 @@ void DevToolsWindow::CloseContents(WebContents* source) {
  }
  
  void DevToolsWindow::ContentsZoomChange(bool zoom_in) {
@@ -743,7 +744,7 @@ index 998985a64a..21a97d2125 100644
    zoom::PageZoom::Zoom(main_web_contents_, zoom_in ? content::PAGE_ZOOM_IN
                                                     : content::PAGE_ZOOM_OUT);
  }
-@@ -1759,6 +1803,18 @@ void DevToolsWindow::BeforeUnloadFired(WebContents* tab,
+@@ -1759,6 +1804,18 @@ void DevToolsWindow::BeforeUnloadFired(WebContents* tab,
                                         bool* proceed_to_fire_unload) {
    if (!intercepted_page_beforeunload_) {
      // Docked devtools window closed directly.
@@ -762,7 +763,7 @@ index 998985a64a..21a97d2125 100644
      if (proceed) {
        bindings_->Detach();
      }
-@@ -1795,6 +1851,10 @@ void DevToolsWindow::ActivateWindow() {
+@@ -1795,6 +1852,10 @@ void DevToolsWindow::ActivateWindow() {
    if (life_stage_ != kLoadCompleted) {
      return;
    }
@@ -773,7 +774,7 @@ index 998985a64a..21a97d2125 100644
  #if BUILDFLAG(IS_ANDROID)
    NOTIMPLEMENTED();
  #else
-@@ -1807,7 +1867,7 @@ void DevToolsWindow::ActivateWindow() {
+@@ -1807,7 +1868,7 @@ void DevToolsWindow::ActivateWindow() {
  }
  
  void DevToolsWindow::CloseWindow() {
@@ -782,7 +783,7 @@ index 998985a64a..21a97d2125 100644
      Close(DevToolsClosedByAction::kCloseButton);
    } else {
  #if BUILDFLAG(IS_ANDROID)
-@@ -1821,7 +1881,7 @@ void DevToolsWindow::CloseWindow() {
+@@ -1821,7 +1882,7 @@ void DevToolsWindow::CloseWindow() {
  }
  
  void DevToolsWindow::Close(DevToolsClosedByAction closed_by) {
@@ -791,7 +792,7 @@ index 998985a64a..21a97d2125 100644
    life_stage_ = kClosing;
    main_web_contents_->DispatchBeforeUnload(false /* auto_cancel */);
    closed_by_ = closed_by;
-@@ -1850,6 +1910,10 @@ void DevToolsWindow::SetInspectedPageBounds(const gfx::Rect& rect) {
+@@ -1850,6 +1911,10 @@ void DevToolsWindow::SetInspectedPageBounds(const gfx::Rect& rect) {
  
    contents_resizing_strategy_.CopyFrom(strategy);
    UpdateBrowserWindow();
@@ -802,7 +803,7 @@ index 998985a64a..21a97d2125 100644
  }
  
  void DevToolsWindow::InspectElementCompleted() {
-@@ -1874,6 +1938,7 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
+@@ -1874,6 +1939,7 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
  
    bool was_docked = is_docked_;
    is_docked_ = dock_requested;
@@ -810,7 +811,7 @@ index 998985a64a..21a97d2125 100644
  
    if (life_stage_ != kLoadCompleted) {
      // This is a first time call we waited for to initialize.
-@@ -1884,7 +1949,8 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
+@@ -1884,7 +1950,8 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
      return;
    }
  
@@ -820,7 +821,7 @@ index 998985a64a..21a97d2125 100644
      return;
    }
  
-@@ -2150,7 +2216,7 @@ void DevToolsWindow::RenderProcessGone(bool crashed) {
+@@ -2150,7 +2217,7 @@ void DevToolsWindow::RenderProcessGone(bool crashed) {
    // Docked DevToolsWindow owns its main_web_contents_ and must delete it.
    // Undocked main_web_contents_ are owned and handled by browser.
    // see crbug.com/40363970
