@@ -607,7 +607,7 @@ index eac49f0f41..da5e239f0b 100644
  }
  
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
-index 998985a64a..f2664d32d1 100644
+index 998985a64a..21a97d2125 100644
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
 @@ -4,6 +4,8 @@
@@ -640,14 +640,15 @@ index 998985a64a..f2664d32d1 100644
    bool do_open = force_open;
    if (!window) {
      if (!profile) {
-@@ -1118,6 +1127,17 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+@@ -1118,6 +1127,18 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
      return;
    }
  
 +  // ArcMod: Arc's app hosts the DevTools frontend; no Chrome window or modal
-+  // dialog manager.
++  // dialog manager. One that already has a Chrome window, because it opened
++  // before the app knew the page, stays there.
 +  if (const auto& hook = arcmod::GetDevToolsShowHook();
-+      !hook.is_null() &&
++      !hook.is_null() && !browser_ &&
 +      (hook.Run(GetInspectedWebContents(), main_web_contents_,
 +                is_docked_ ? dock_side_ : devtools::DockSide::kNone) ||
 +       placed_by_app_)) {
@@ -658,7 +659,7 @@ index 998985a64a..f2664d32d1 100644
  #if BUILDFLAG(IS_ANDROID)
    if (!owned_main_web_contents_ || launched_activity_) {
      return;
-@@ -1471,6 +1491,13 @@ DevToolsWindow* DevToolsWindow::Create(
+@@ -1471,6 +1492,13 @@ DevToolsWindow* DevToolsWindow::Create(
      return nullptr;
    }
  
@@ -672,7 +673,7 @@ index 998985a64a..f2664d32d1 100644
    SessionID inspected_browser_session_id = SessionID::InvalidValue();
  #if BUILDFLAG(IS_ANDROID)
    // Docking is not supported yet.
-@@ -1482,13 +1509,18 @@ DevToolsWindow* DevToolsWindow::Create(
+@@ -1482,13 +1510,18 @@ DevToolsWindow* DevToolsWindow::Create(
          GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
              inspected_web_contents);
  #if BUILDFLAG(IS_MAC)
@@ -693,7 +694,7 @@ index 998985a64a..f2664d32d1 100644
        can_dock = false;
      }
    }
-@@ -1497,6 +1529,9 @@ DevToolsWindow* DevToolsWindow::Create(
+@@ -1497,6 +1530,9 @@ DevToolsWindow* DevToolsWindow::Create(
    // Create WebContents with devtools.
    GURL url(GetDevToolsURL(profile, frontend_type, frontend_url, can_dock, panel,
                            has_other_clients, browser_connection));
@@ -703,7 +704,7 @@ index 998985a64a..f2664d32d1 100644
    std::unique_ptr<WebContents> main_web_contents =
        WebContents::Create(WebContents::CreateParams(profile));
    main_web_contents->GetController().LoadURL(
-@@ -1511,10 +1546,12 @@ DevToolsWindow* DevToolsWindow::Create(
+@@ -1511,10 +1547,12 @@ DevToolsWindow* DevToolsWindow::Create(
    if (!settings.empty()) {
      SetPreferencesFromJson(profile, settings);
    }
@@ -720,7 +721,7 @@ index 998985a64a..f2664d32d1 100644
  }
  
  // static
-@@ -1683,6 +1720,12 @@ WebContents* DevToolsWindow::AddNewContents(
+@@ -1683,6 +1721,12 @@ WebContents* DevToolsWindow::AddNewContents(
        toolbox_web_contents_->GetRenderWidgetHostView()->SetSize(size);
      }
      UpdateBrowserWindow();
@@ -733,7 +734,7 @@ index 998985a64a..f2664d32d1 100644
      return nullptr;
    }
  
-@@ -1749,7 +1792,7 @@ void DevToolsWindow::CloseContents(WebContents* source) {
+@@ -1749,7 +1793,7 @@ void DevToolsWindow::CloseContents(WebContents* source) {
  }
  
  void DevToolsWindow::ContentsZoomChange(bool zoom_in) {
@@ -742,23 +743,26 @@ index 998985a64a..f2664d32d1 100644
    zoom::PageZoom::Zoom(main_web_contents_, zoom_in ? content::PAGE_ZOOM_IN
                                                     : content::PAGE_ZOOM_OUT);
  }
-@@ -1759,6 +1802,15 @@ void DevToolsWindow::BeforeUnloadFired(WebContents* tab,
+@@ -1759,6 +1803,18 @@ void DevToolsWindow::BeforeUnloadFired(WebContents* tab,
                                         bool* proceed_to_fire_unload) {
    if (!intercepted_page_beforeunload_) {
      // Docked devtools window closed directly.
 +    // ArcMod: a frontend that refuses to close stays, to be shown again the
-+    // next time, unless the app already opened another one for the page.
++    // next time, unless it was let go: nothing would ever show or close it.
 +    if (!proceed && placed_by_app_) {
-+      if (GetInstanceForInspectedWebContents(GetInspectedWebContents())) {
-+        proceed = true;
-+      } else {
++      WebContents* inspected = GetInspectedWebContents();
++      if (inspected && bindings_->IsAttachedTo(
++                           DevToolsAgentHost::GetOrCreateForTab(inspected)
++                               .get())) {
 +        life_stage_ = kLoadCompleted;
++      } else {
++        proceed = true;
 +      }
 +    }
      if (proceed) {
        bindings_->Detach();
      }
-@@ -1795,6 +1847,10 @@ void DevToolsWindow::ActivateWindow() {
+@@ -1795,6 +1851,10 @@ void DevToolsWindow::ActivateWindow() {
    if (life_stage_ != kLoadCompleted) {
      return;
    }
@@ -769,7 +773,7 @@ index 998985a64a..f2664d32d1 100644
  #if BUILDFLAG(IS_ANDROID)
    NOTIMPLEMENTED();
  #else
-@@ -1807,7 +1863,7 @@ void DevToolsWindow::ActivateWindow() {
+@@ -1807,7 +1867,7 @@ void DevToolsWindow::ActivateWindow() {
  }
  
  void DevToolsWindow::CloseWindow() {
@@ -778,7 +782,7 @@ index 998985a64a..f2664d32d1 100644
      Close(DevToolsClosedByAction::kCloseButton);
    } else {
  #if BUILDFLAG(IS_ANDROID)
-@@ -1821,7 +1877,7 @@ void DevToolsWindow::CloseWindow() {
+@@ -1821,7 +1881,7 @@ void DevToolsWindow::CloseWindow() {
  }
  
  void DevToolsWindow::Close(DevToolsClosedByAction closed_by) {
@@ -787,17 +791,18 @@ index 998985a64a..f2664d32d1 100644
    life_stage_ = kClosing;
    main_web_contents_->DispatchBeforeUnload(false /* auto_cancel */);
    closed_by_ = closed_by;
-@@ -1850,6 +1906,9 @@ void DevToolsWindow::SetInspectedPageBounds(const gfx::Rect& rect) {
+@@ -1850,6 +1910,10 @@ void DevToolsWindow::SetInspectedPageBounds(const gfx::Rect& rect) {
  
    contents_resizing_strategy_.CopyFrom(strategy);
    UpdateBrowserWindow();
-+  if (placed_by_app_) {
++  // ArcMod: a closing frontend still sends these, also after its page is gone.
++  if (placed_by_app_ && life_stage_ != kClosing && GetInspectedWebContents()) {
 +    arcmod::GetDevToolsPageBoundsHook().Run(GetInspectedWebContents(), rect);
 +  }
  }
  
  void DevToolsWindow::InspectElementCompleted() {
-@@ -1874,6 +1933,7 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
+@@ -1874,6 +1938,7 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
  
    bool was_docked = is_docked_;
    is_docked_ = dock_requested;
@@ -805,7 +810,7 @@ index 998985a64a..f2664d32d1 100644
  
    if (life_stage_ != kLoadCompleted) {
      // This is a first time call we waited for to initialize.
-@@ -1884,7 +1944,8 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
+@@ -1884,7 +1949,8 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
      return;
    }
  
@@ -815,7 +820,7 @@ index 998985a64a..f2664d32d1 100644
      return;
    }
  
-@@ -2150,7 +2211,7 @@ void DevToolsWindow::RenderProcessGone(bool crashed) {
+@@ -2150,7 +2216,7 @@ void DevToolsWindow::RenderProcessGone(bool crashed) {
    // Docked DevToolsWindow owns its main_web_contents_ and must delete it.
    // Undocked main_web_contents_ are owned and handled by browser.
    // see crbug.com/40363970

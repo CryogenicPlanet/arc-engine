@@ -956,7 +956,7 @@ struct DevToolsToolbox final : public base::SupportsUserData::Data {
   gfx::Rect place;
 };
 DevToolsToolbox* ToolboxOf(content::WebContents* contents) {
-  auto* toolbox = static_cast<DevToolsToolbox*>(contents->GetUserData(&kDevToolsToolboxKey));
+  auto* toolbox = contents ? static_cast<DevToolsToolbox*>(contents->GetUserData(&kDevToolsToolboxKey)) : nullptr;
   return toolbox && toolbox->page ? toolbox : nullptr;
 }
 }  // namespace
