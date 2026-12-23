@@ -236,6 +236,9 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
                  "MerchantTrust,PageInfoAboutThisSite,"
                  "PageInfoAboutThisSiteMoreLangs,TailoredSecurityIntegration,"
                  "AnnotatedPageContentExtraction");
+  // A built-in extension, "Gemini in Chrome", with which Google's sites ask whether that feature is there and open it.
+  // It loads even with Glic off, and Arc's engine doesn't have it.
+  AppendFeatures(args, "disable-features", "ApiGlicPrivate");
   if (!HasSwitch(args, "user-data-dir") && config.profilePath.length) {
     // The app passes its Application Support folder; like Arc's engine, keep Chromium's data in "User Data" there.
     args.push_back("--user-data-dir=" +
