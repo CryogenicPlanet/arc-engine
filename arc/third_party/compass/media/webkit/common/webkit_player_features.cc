@@ -4,12 +4,16 @@
 
 #include "arc/third_party/compass/media/webkit/common/webkit_player_features.h"
 
+#include <algorithm>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "base/containers/span.h"
 #include "base/mac/mac_util.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/no_destructor.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -59,6 +63,12 @@ bool IsUnder(std::string_view host, std::string_view domain) {
           host[host.size() - domain.size() - 1] == '.');
 }
 
+// The browser process's: the services that play another way.
+std::vector<std::string>& ServicesOff() {
+  static base::NoDestructor<std::vector<std::string>> off;
+  return *off;
+}
+
 const SafariSite* FindSite(std::string_view host) {
   for (const SafariSite& site : kSafariSites) {
     if (IsUnder(host, site.domain)) {
@@ -84,7 +94,29 @@ bool IsSafariSite(const GURL& url) {
   }
   // http too: http://netflix.com redirects to https, and that first request
   // already says which browser this is.
-  return IsTestHost(url.host()) || FindSite(url.host());
+  if (IsTestHost(url.host())) {
+    return !std::ranges::contains(ServicesOff(), url.host());
+  }
+  const SafariSite* site = FindSite(url.host());
+  return site && !std::ranges::contains(ServicesOff(), site->domain);
+}
+
+std::vector<std::string> SafariServices() {
+  std::vector<std::string> services;
+  if (!IsFairPlayEnabled()) {
+    return services;
+  }
+  for (const SafariSite& site : kSafariSites) {
+    services.emplace_back(site.domain);
+  }
+  if (const std::string test_site = kTestSite.Get(); !test_site.empty()) {
+    services.push_back(test_site);
+  }
+  return services;
+}
+
+void SetSafariServicesOff(std::vector<std::string> services) {
+  ServicesOff() = std::move(services);
 }
 
 bool MayPlayPlaylists(const GURL& page) {

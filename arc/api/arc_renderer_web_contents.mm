@@ -3,7 +3,9 @@
 
 #include <limits>
 #include <map>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "arc/common/ad_block_browser.h"
 #include "arc/common/effects_browser.h"
@@ -305,6 +307,24 @@ void SetRendererIgnoreDisablePiPAttribute(content::WebContents* contents, bool e
 + (BOOL)arcmodPlaysFairPlay:(NSURL*)value {
   return base::FeatureList::GetInstance() && compass::webkit::IsFairPlayEnabled() &&
       compass::webkit::IsSafariSite(ArcGURL(value));
+}
+// The services that can, by domain. The engine's list: the app can't add to it.
++ (NSArray<NSString*>*)arcmodFairPlayServices {
+  NSMutableArray<NSString*>* services = [NSMutableArray array];
+  if (base::FeatureList::GetInstance()) {
+    for (const std::string& service : compass::webkit::SafariServices()) {
+      [services addObject:base::SysUTF8ToNSString(service)];
+    }
+  }
+  return services;
+}
+// These play another way, so their pages see Chrome from the next load on. Replaces the ones named before.
++ (void)arcmodSetFairPlayOff:(NSArray<NSString*>*)services {
+  std::vector<std::string> off;
+  for (NSString* service in services) {
+    off.push_back(base::SysNSStringToUTF8(service));
+  }
+  compass::webkit::SetSafariServicesOff(std::move(off));
 }
 - (void)arcmodOpenInNewTab:(NSURL*)value {
   content::WebContents* contents = [self webContents];

@@ -5,7 +5,9 @@
 #ifndef ARC_THIRD_PARTY_COMPASS_MEDIA_WEBKIT_COMMON_WEBKIT_PLAYER_FEATURES_H_
 #define ARC_THIRD_PARTY_COMPASS_MEDIA_WEBKIT_COMMON_WEBKIT_PLAYER_FEATURES_H_
 
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/component_export.h"
 #include "base/feature_list.h"
@@ -30,6 +32,16 @@ COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON) bool IsFairPlayEnabled();
 // "test_site" parameter.
 COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
 bool IsSafariSite(const GURL& url);
+
+// The services that IsSafariSite() is about, by domain; none with the feature
+// off. The list is fixed here.
+COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
+std::vector<std::string> SafariServices();
+
+// Browser process, UI thread: IsSafariSite() is false for these ones, until the
+// next call. It can only take listed services away, never add a site.
+COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
+void SetSafariServicesOff(std::vector<std::string> services);
 
 // Whether pages at `page` may play an HLS playlist they wrote in the WebKit
 // player: on an https page of a site in the list that has media hosts there, or

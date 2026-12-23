@@ -82,7 +82,9 @@ Never leave a lookup returning null where Chrome dereferences it: that's a crash
 ## FairPlay (`arc/third_party/compass/`)
 
 Off unless `--enable-features=ArcFairPlay` is given (ArcMod's switch adds it); macOS 14 or later. The code comes from
-Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: Netflix and Spotify), and nowhere else:
+Compass. ArcMod's app reads the list of sites (`+arcmodFairPlayServices`) and can take services off it
+(`+arcmodSetFairPlayOff:`) when they play another way, but it can't add one. On the sites in `IsSafariSite()`
+(`common/webkit_player_features.cc`: Netflix and Spotify), and nowhere else:
 
 - **Identity.** The tab sees Safari's user agent, sends no client hints, and has Safari's `navigator.vendor` and
   `WebKitMediaKeys`. A throttle restarts a navigation that a redirect takes on or off the list, so the first request
