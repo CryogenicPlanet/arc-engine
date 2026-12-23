@@ -17,6 +17,7 @@
 #include "content/public/browser/browser_context.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "arc/third_party/compass/media/webkit/browser/present_as_user_agent.h"
 #include "arc/third_party/compass/media/webkit/browser/webkit_cdm.h"
 #include "arc/third_party/compass/media/webkit/browser/webkit_player_impl.h"
 #include "arc/third_party/compass/media/webkit/browser/webkit_player_page.h"
@@ -175,9 +176,8 @@ bool WebKitPlayerFactoryImpl::IsWebKitPlayerSiteFor(
   // Another site's frame in such a page sees Chrome (present_as_user_agent.cc),
   // and keeps Widevine.
   return IsFairPlayEnabled() &&
-         IsSafariSite(render_frame_host->GetOutermostMainFrame()
-                          ->GetLastCommittedURL()) &&
-         IsSafariSite(SiteOf(*render_frame_host));
+         IsSafariPage(render_frame_host->GetOutermostMainFrame()) &&
+         IsListedSite(SiteOf(*render_frame_host));
 }
 
 WebKitPlayerFactoryImpl::WebKitPlayerFactoryImpl(

@@ -7,6 +7,7 @@
 
 namespace content {
 class NavigationThrottleRegistry;
+class RenderFrameHost;
 class WebContents;
 }  // namespace content
 
@@ -17,6 +18,9 @@ namespace compass::webkit {
 // hints, for the whole tab while it's on such a site. Every other site sees
 // Chromium's own identity. Does nothing while the feature is off.
 void AttachPresentAsUserAgent(content::WebContents* web_contents);
+
+// Whether the page in `main_frame` loaded as Safari, on a site in the list.
+bool IsSafariPage(content::RenderFrameHost* main_frame);
 
 // A navigation's identity is settled when it starts, so a redirect between
 // such a site and another starts the navigation over at its new address.

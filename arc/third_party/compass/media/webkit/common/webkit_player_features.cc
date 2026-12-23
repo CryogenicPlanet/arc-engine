@@ -88,17 +88,20 @@ bool IsFairPlayEnabled() {
          base::FeatureList::IsEnabled(kArcFairPlay);
 }
 
-bool IsSafariSite(const GURL& url) {
-  if (!url.SchemeIsHTTPOrHTTPS()) {
-    return false;
-  }
+bool IsListedSite(const GURL& url) {
   // http too: http://netflix.com redirects to https, and that first request
   // already says which browser this is.
-  if (IsTestHost(url.host())) {
-    return !std::ranges::contains(ServicesOff(), url.host());
+  return url.SchemeIsHTTPOrHTTPS() &&
+         (IsTestHost(url.host()) || FindSite(url.host()));
+}
+
+bool IsSafariSite(const GURL& url) {
+  if (!IsListedSite(url)) {
+    return false;
   }
   const SafariSite* site = FindSite(url.host());
-  return site && !std::ranges::contains(ServicesOff(), site->domain);
+  return !std::ranges::contains(ServicesOff(),
+                                site ? site->domain : url.host());
 }
 
 std::vector<std::string> SafariServices() {

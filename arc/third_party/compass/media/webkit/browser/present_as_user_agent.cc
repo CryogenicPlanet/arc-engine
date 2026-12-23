@@ -14,6 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
+#include "content/public/browser/document_user_data.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
@@ -30,6 +31,21 @@
 
 namespace compass::webkit {
 namespace {
+
+// On the main frame's document of a page that loaded as Safari. The page stays
+// that, whatever is said about its service later.
+class SafariPage : public content::DocumentUserData<SafariPage> {
+ public:
+  ~SafariPage() override = default;
+
+ private:
+  explicit SafariPage(content::RenderFrameHost* rfh)
+      : content::DocumentUserData<SafariPage>(rfh) {}
+  friend class content::DocumentUserData<SafariPage>;
+  DOCUMENT_USER_DATA_KEY_DECL();
+};
+
+DOCUMENT_USER_DATA_KEY_IMPL(SafariPage);
 
 class PresentAsTabHelper
     : public content::WebContentsObserver,
@@ -58,8 +74,8 @@ class PresentAsTabHelper
           contents->GetUserAgentOverride().ua_string_override ==
               kSafariUserAgent) {
         handle->SetIsOverridingUserAgent(
-            IsSafariSite(parent->GetMainFrame()->GetLastCommittedURL()) &&
-            IsSafariSite(handle->GetURL()));
+            IsSafariPage(parent->GetMainFrame()) &&
+            IsListedSite(handle->GetURL()));
       }
       return;
     }
@@ -84,8 +100,11 @@ class PresentAsTabHelper
   }
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
-    safari_navigations_.erase(handle->GetNavigationId());
+    const bool safari = safari_navigations_.erase(handle->GetNavigationId());
     if (handle->IsInPrimaryMainFrame() && handle->HasCommitted()) {
+      if (safari) {
+        SafariPage::CreateForCurrentDocument(handle->GetRenderFrameHost());
+      }
       restarts_ = 0;
     }
   }
@@ -169,6 +188,11 @@ class PresentAsThrottle : public content::NavigationThrottle {
 };
 
 }  // namespace
+
+bool IsSafariPage(content::RenderFrameHost* main_frame) {
+  return SafariPage::GetForCurrentDocument(main_frame) &&
+         IsListedSite(main_frame->GetLastCommittedURL());
+}
 
 void AttachPresentAsUserAgent(content::WebContents* web_contents) {
   if (IsFairPlayEnabled()) {

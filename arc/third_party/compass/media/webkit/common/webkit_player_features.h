@@ -26,15 +26,20 @@ BASE_DECLARE_FEATURE(kArcFairPlay);
 // Whether FairPlay through the WebKit player is on (macOS 14 or later).
 COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON) bool IsFairPlayEnabled();
 
-// The sites that present as Safari and play FairPlay in the WebKit player:
+// The sites that can present as Safari and play FairPlay in the WebKit player:
 // `url`'s host is one of a fixed list or under one. No page, setting or
 // failure adds to it. Tests add one host of their own with the feature's
 // "test_site" parameter.
 COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
+bool IsListedSite(const GURL& url);
+
+// Those that a page loading now would present as Safari to: the list without
+// the ones in SetSafariServicesOff(). A page that has loaded keeps what it is
+// (IsSafariPage()).
+COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
 bool IsSafariSite(const GURL& url);
 
-// The services that IsSafariSite() is about, by domain; none with the feature
-// off. The list is fixed here.
+// The services in the list, by domain; none with the feature off.
 COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
 std::vector<std::string> SafariServices();
 
