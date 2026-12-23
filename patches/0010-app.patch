@@ -134,7 +134,7 @@ index e86d539732..377ad1ee44 100644
      "//chrome/browser/feedback",
      "//chrome/browser/ui:incognito_allowed_url",
 diff --git a/chrome/browser/ui/profiles/profile_error_dialog.cc b/chrome/browser/ui/profiles/profile_error_dialog.cc
-index 3a64be4233..33e1450793 100644
+index 3a64be4233..824b60c876 100644
 --- a/chrome/browser/ui/profiles/profile_error_dialog.cc
 +++ b/chrome/browser/ui/profiles/profile_error_dialog.cc
 @@ -4,16 +4,26 @@
@@ -237,20 +237,19 @@ index 3a64be4233..33e1450793 100644
  }  // namespace
  
  void ShowProfileErrorDialog(ProfileErrorType type,
-@@ -69,10 +145,9 @@ void ShowProfileErrorDialog(ProfileErrorType type,
+@@ -69,6 +145,12 @@ void ShowProfileErrorDialog(ProfileErrorType type,
        l10n_util::GetStringUTF16(IDS_PROFILE_ERROR_DIALOG_CHECKBOX),
        base::BindOnce(&OnProfileErrorDialogDismissed, diagnostics));
  #else   // BUILDFLAG(GOOGLE_CHROME_BRANDING)
--  chrome::ShowWarningMessageBoxAsync(
--      gfx::NativeWindow(),
--      l10n_util::GetStringUTF16(IDS_PROFILE_ERROR_DIALOG_TITLE),
--      l10n_util::GetStringUTF16(message_id));
 +  // ArcMod: Arc's engine only logs here. The alert would hold up the whole app
 +  // at launch until someone presses OK, even for a profile that nothing uses.
-+  LogProfileError(type, message_id, diagnostics);
- #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
- 
- #endif  // BUILDFLAG(IS_ANDROID)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    LogProfileError(type, message_id, diagnostics);
++    return;
++  }
+   chrome::ShowWarningMessageBoxAsync(
+       gfx::NativeWindow(),
+       l10n_util::GetStringUTF16(IDS_PROFILE_ERROR_DIALOG_TITLE),
 diff --git a/chrome/browser/ui/webui/settings/settings_startup_pages_handler.cc b/chrome/browser/ui/webui/settings/settings_startup_pages_handler.cc
 index 21c8469885..2675bcd3f9 100644
 --- a/chrome/browser/ui/webui/settings/settings_startup_pages_handler.cc
@@ -462,7 +461,7 @@ index 6e791d2ecf..3459251a3a 100644
    const PermanentNodeSelection permanent_node_selection_;
  
 diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
-index 95349790f9..f2b057d806 100644
+index 95349790f9..d51402b456 100644
 --- a/components/history/core/browser/history_backend.cc
 +++ b/components/history/core/browser/history_backend.cc
 @@ -4,6 +4,8 @@
@@ -474,19 +473,29 @@ index 95349790f9..f2b057d806 100644
  #include <algorithm>
  #include <functional>
  #include <iterator>
-@@ -3891,7 +3893,14 @@ void HistoryBackend::KillHistoryDatabase() {
+@@ -17,6 +19,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
+@@ -3891,7 +3894,16 @@ void HistoryBackend::KillHistoryDatabase() {
    // transaction. Deleting the object causes the rollback in the destructor.
    singleton_transaction_.reset();
  
 -  db_->Raze();
-+  // ArcMod: say so in the system log, to answer "my history is gone" later.
 +  const bool erased = db_->Raze();
-+  const std::string line =
-+      "ArcMod profile error: " + history_dir_.BaseName().AsUTF8Unsafe() +
-+      "/History couldn't be used. " +
-+      (erased ? "All of its history was erased." : "It wasn't erased.");
-+  LOG(ERROR) << line;
-+  UNSAFE_TODO(os_log_error(OS_LOG_DEFAULT, "%{public}s", line.c_str()));
++  // ArcMod: say so in the system log, to answer "my history is gone" later.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    const std::string line =
++        "ArcMod profile error: " + history_dir_.BaseName().AsUTF8Unsafe() +
++        "/History couldn't be used. " +
++        (erased ? "All of its history was erased." : "It wasn't erased.");
++    LOG(ERROR) << line;
++    UNSAFE_TODO(os_log_error(OS_LOG_DEFAULT, "%{public}s", line.c_str()));
++  }
  
    // The expirer keeps tabs on the active databases. Tell it about the
    // databases which will be closed.
