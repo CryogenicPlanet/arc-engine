@@ -76,7 +76,6 @@ function dropPlaylist() {
   }
   playlist = false;
 }
-let requests = 0;  // the page's createSession() calls for playlists
 video.addEventListener('webkitneedkey', (e) => {
   if (!playlist || !e.initData) {
     return;
@@ -91,31 +90,91 @@ video.addEventListener('webkitneedkey', (e) => {
   // error. Spotify's player only listens for a track's first request, so
   // nobody would ever hear that the track can't go on.
   if ([...legacySessions.values()].some((session) => session.licensed &&
-          session.generation === generation && isRequestFor(session, initData))) {
-    failIfStuck();
+          session.generation === generation &&
+          isRequestFor(session.request, initData))) {
+    failIfStuck(initData);
   }
 });
-// The page may still answer, and what isn't protected or has loaded already
-// plays on. So only after five seconds in a row with nothing to play.
-function failIfStuck() {
+const isRequestFor = (request, initData) =>
+    initData.every((byte, i) => request.initData[i] === byte);
+
+// The keys that WebKit asked for again: interval -> the request's data.
+const askedAgain = new Map();
+function stopWaiting(timer) {
+  clearInterval(timer);
+  askedAgain.delete(timer);
+}
+// The page did something about a key, so it's no longer the one to be told.
+function answered(request) {
+  for (const [timer, initData] of askedAgain) {
+    if (isRequestFor(request, initData)) {
+      stopWaiting(timer);
+    }
+  }
+}
+// The page may still answer, and what comes before the part with this key
+// plays on. So only after five seconds in a row with nothing to play. Once
+// that part plays, the key is good, and a later wait has another reason.
+function failIfStuck(initData) {
+  if ([...askedAgain.values()].some((of) => isRequestFor({initData: of}, initData))) {
+    return;
+  }
   const of = generation;
-  const before = requests;
+  const from = startOfKey(video.src, initData);
   let seconds = 0;
+  let before = null;  // where it was playing a second ago
   const timer = setInterval(() => {
-    if (!playlist || of !== generation || requests !== before) {
-      clearInterval(timer);
+    if (!playlist || of !== generation) {
+      stopWaiting(timer);
       return;
     }
+    const at = video.currentTime;
+    const plays = video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+        !video.seeking;
+    if (plays && before !== null && before > from + 0.5 && at > before) {
+      stopWaiting(timer);
+      return;
+    }
+    before = plays ? at : null;
     seconds = video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
         !video.ended ? seconds + 1 : 0;
     if (seconds === 5) {
-      clearInterval(timer);
+      stopWaiting(timer);
       fail('the license has no key for this playlist', of);
     }
   }, 1000);
+  askedAgain.set(timer, initData);
 }
-const isRequestFor = (session, initData) =>
-    initData.every((byte, i) => session.request.initData[i] === byte);
+
+// Where in a playlist, in seconds, the first part with a key starts. Playlists
+// come as data: URLs, and so do the variants in one (webkit_playlist.cc). 0 if
+// the key isn't found.
+function startOfKey(url, initData) {
+  // [u32 length][the key's URI in UTF-16LE]
+  const key = `URI="${new TextDecoder('utf-16le').decode(initData.slice(4))}"`;
+  const find = (url) => {
+    let time = 0;
+    let duration = 0;
+    for (const line of atob(url.slice(url.indexOf(',') + 1)).split('\n')) {
+      if (line.startsWith('#EXT-X-KEY:') && line.includes(key)) {
+        return time;
+      }
+      if (line.startsWith('#EXTINF:')) {
+        duration = parseFloat(line.slice('#EXTINF:'.length)) || 0;
+      } else if (/^data:|^#EXT-X-MEDIA:.*"data:/.test(line)) {
+        const found = find(line.match(/data:[^"]*/)[0]);
+        if (found !== null) {
+          return found;
+        }
+      } else if (line && !line.startsWith('#')) {
+        time += duration;
+        duration = 0;
+      }
+    }
+    return null;
+  };
+  return find(url) ?? 0;
+}
 
 // What safari_page.js packs: "cpsk", then [u32 BE length][string] for the key
 // system and for createSession()'s type, then createSession()'s data.
@@ -142,7 +201,7 @@ function createLegacySession(m) {
   const id = `fps-${nextSession++}`;
   // These sessions name no keys: one per session, for Chromium's statuses.
   const keyId = base64.encode(new Uint8Array(16).fill(nextSession & 0xff));
-  requests++;
+  answered(request);
   openLegacySession(id, {cdm: m.cdm, request, keyId});
   return {session: id};
 }
@@ -155,7 +214,7 @@ function renewLegacySession(initData) {
     return false;
   }
   for (const [id, of] of legacySessions) {
-    if (of.generation === loadedBefore && isRequestFor(of, initData)) {
+    if (of.generation === loadedBefore && isRequestFor(of.request, initData)) {
       try {
         // WebKit never answers a second request for a key that its MediaKeys
         // already asked for. All keys of the playlist share the new ones.
@@ -405,7 +464,9 @@ async function cdm(m) {
     }
     case 'cdm.update':
       if (legacySessions.has(m.session)) {
-        legacySessions.get(m.session).session.update(base64.decode(m.data));
+        const {session, request} = legacySessions.get(m.session);
+        answered(request);
+        session.update(base64.decode(m.data));
         return {};
       }
       await sessions.get(m.session).update(base64.decode(m.data));
