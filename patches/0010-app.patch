@@ -251,6 +251,29 @@ index 3a64be4233..33e1450793 100644
  #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
  
  #endif  // BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/ui/webui/settings/settings_startup_pages_handler.cc b/chrome/browser/ui/webui/settings/settings_startup_pages_handler.cc
+index 21c8469885..2675bcd3f9 100644
+--- a/chrome/browser/ui/webui/settings/settings_startup_pages_handler.cc
++++ b/chrome/browser/ui/webui/settings/settings_startup_pages_handler.cc
+@@ -14,6 +14,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/webui/settings/settings_utils.h"
+ #include "chrome/common/pref_names.h"
++#include "components/prefs/pref_service.h"
+ #include "content/public/browser/web_ui.h"
+ #include "url/gurl.h"
+ 
+@@ -194,6 +195,10 @@ void StartupPagesHandler::SaveStartupPagesPref() {
+   PrefService* prefs = Profile::FromWebUI(web_ui())->GetPrefs();
+ 
+   SessionStartupPref pref = SessionStartupPref::GetStartupPref(prefs);
++  // ArcMod: GetStartupPref() has the type that Arc's app asks for. Save the
++  // user's own choice again, not that one.
++  pref.type = SessionStartupPref::PrefValueToType(
++      prefs->GetInteger(prefs::kRestoreOnStartup));
+   pref.urls = startup_custom_pages_table_model_.GetURLs();
+ 
+   if (pref.urls.empty()) {
 diff --git a/chrome/common/chrome_content_client.cc b/chrome/common/chrome_content_client.cc
 index c845ef3303..ae8b5598c2 100644
 --- a/chrome/common/chrome_content_client.cc
