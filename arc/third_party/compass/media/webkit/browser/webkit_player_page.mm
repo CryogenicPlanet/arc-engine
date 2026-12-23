@@ -400,6 +400,9 @@ void WebKitPlayerPage::ClearDataStore(const std::string& data_store_id,
     NSUUID* uuid = [[NSUUID alloc]
         initWithUUIDString:base::SysUTF8ToNSString(data_store_id)];
     NSDate* date = since.is_null() ? NSDate.distantPast : since.ToNSDate();
+    // Until a process has made its first store, asking WebKit for the list
+    // crashes. This one isn't kept.
+    [WKWebsiteDataStore nonPersistentDataStore];
     // Asking for a store makes it.
     [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(
                             NSArray<NSUUID*>* identifiers) {

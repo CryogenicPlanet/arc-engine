@@ -81,7 +81,7 @@ Never leave a lookup returning null where Chrome dereferences it: that's a crash
 
 ## FairPlay (`arc/third_party/compass/`)
 
-Off unless `--enable-features=ArcFairPlay` is given (ArcMod's switch adds it); macOS 14 or later. The code comes from
+Off unless `--enable-features=ArcFairPlay` is given (ArcMod adds it unless its switch is off); macOS 14 or later. The code comes from
 Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: Netflix and Spotify), and nowhere else:
 
 - **Identity.** The tab sees Safari's user agent, sends no client hints, and has Safari's `navigator.vendor` and
