@@ -108,6 +108,8 @@ Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: N
   element that loses the page while it loads or plays gets an error. A paused one takes the page back when it plays: it
   loads its playlist again and seeks to where it was. Its key session asks for the license once more, by a message on the
   session that the site already has, because a site's player can stop listening for key requests after the first.
+- **Now Playing.** Chromium's entry is the only one. A private WebKit setting keeps the hidden page from adding its own; a
+  WebKit without it would log that and add one.
 - **Data.** The hidden pages of a profile share a WebKit data store, where FairPlay keeps what makes this Mac the same
   device to a service each time. Clear Browsing Data (cookies and site data) clears it, and deleting the profile removes
   it. Netflix and Spotify share it. Sites can't read it.

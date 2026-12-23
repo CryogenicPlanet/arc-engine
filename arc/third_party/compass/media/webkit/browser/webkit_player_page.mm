@@ -300,6 +300,13 @@ bool WebKitPlayerPage::Init(const std::optional<std::string>& data_store_id) {
     }
   }
   config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+  // Chromium tells macOS what the tab plays, and handles the media keys. WebKit
+  // would add an entry of its own, which can become the active one.
+  if (!CallBoolSetter(
+          config.preferences,
+          "_setRequiresPageVisibilityForVideoToBeNowPlayingForTesting:", YES)) {
+    LOG(WARNING) << "WebKit player: it shows up in Now Playing itself";
+  }
   [config setURLSchemeHandler:p.bridge forURLScheme:kScheme];
   // EME needs a secure context, which a custom scheme isn't unless WebKit
   // is told so (WKProcessPoolPrivate.h).
