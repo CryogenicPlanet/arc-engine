@@ -106,13 +106,16 @@ constexpr size_t kMaximumProtocolBytes = 8 * 1024 * 1024;
 constinit int g_nextSubscription = 0;
 constinit int g_nextCommand = 0;
 constinit char kDevToolsBindingKey = 0;
+// On a DevTools frontend: the service of the page it inspects. Apart from the key above, because Arc's app also asks for
+// the frontend's own service, when it puts DevTools in a window.
+constinit char kDevToolsInspectedKey = 0;
 class DevToolsBinding final : public base::SupportsUserData::Data {
  public:
   explicit DevToolsBinding(id value) : owner(value) {}
   __weak id owner;
 };
-id ToolsForContents(content::WebContents* contents) {
-  auto* binding = contents ? static_cast<DevToolsBinding*>(contents->GetUserData(&kDevToolsBindingKey)) : nullptr;
+id ToolsForContents(content::WebContents* contents, const void* key = &kDevToolsBindingKey) {
+  auto* binding = contents ? static_cast<DevToolsBinding*>(contents->GetUserData(key)) : nullptr;
   return binding ? binding->owner : nil;
 }
 NSError* DevToolsError(NSInteger code, NSString* text) {
@@ -258,6 +261,7 @@ ARC_EXPORT @interface ArcWebContentsDevTools : NSObject {
   NSString* _requestedPanel;
   BOOL _opening;
   BOOL _shown;
+  NSUInteger _displayMode;
   NSUInteger _inspectMode;
 }
 - (instancetype)initWithArcWebContents:(ArcWebContents*)owner;
@@ -319,7 +323,7 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
         [](content::WebContents* inspected) { [ToolsForContents(inspected) frontendNeedsFocus]; });
     arcmod::GetDevToolsInspectModeHook() = base::BindRepeating(
         [](content::WebContents* frontend, const std::string& command) {
-          [ToolsForContents(frontend) didChangeInspectMode:DevToolsInspectMode(command)];
+          [ToolsForContents(frontend, &kDevToolsInspectedKey) didChangeInspectMode:DevToolsInspectMode(command)];
         });
   }
   return self;
@@ -346,12 +350,15 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
 - (void)didCreateToolbox:(content::WebContents*)toolbox { _toolbox = toolbox->GetWeakPtr(); }
 - (void)didShowFrontend:(content::WebContents*)frontend side:(devtools::DockSide)side {
   const NSUInteger mode = DevToolsDisplayMode(side);
+  // Chromium also shows DevTools again to inspect another element. Arc's engine tells the app only about a new place
+  // (recorded 2026-12-22).
+  const BOOL placed = _shown && _frontend.get() == frontend && _displayMode == mode;
+  _displayMode = mode;
   _opening = NO;
   _shown = YES;
-  // Not again when DevTools moves to another side: DevTools opened on this frontend may have its own service by now.
   if (_frontend.get() != frontend) {
     _frontend = frontend->GetWeakPtr();
-    frontend->SetUserData(&kDevToolsBindingKey, std::make_unique<DevToolsBinding>(self));
+    frontend->SetUserData(&kDevToolsInspectedKey, std::make_unique<DevToolsBinding>(self));
     _frontendObserver = std::make_unique<FrontendObserver>(frontend, self);
   }
   if (_requestedPanel) {
@@ -363,6 +370,7 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   NSArray* queries = [_panelQueries copy];
   [_panelQueries removeAllObjects];
   for (ProtocolNotification callback in queries) { QueryPanel(frontend, callback); }
+  if (placed) { return; }
   auto* contents = [_owner webContents];
   PostDevToolsDisplay(_registeredDelegateBridge,
       contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>(), mode);

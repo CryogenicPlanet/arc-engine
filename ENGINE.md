@@ -72,6 +72,8 @@ All releases are at `https://releases.arc.net/release/Arc-<ver>-<build>.zip`. Ve
   device mode, is the engine's: it lies under the page in the page's `WebContentsHostView` for as long as DevTools is
   open, docked or not, and the page is placed on it. The app isn't told. Chrome's frontend expects to surround the page
   when it's docked, so Arc changed it (`AdvancedApp.ts`) to fill only its own view; `patches/0011-*` does the same.
+  In Little Arc, whose pages aren't in a tab strip, DevTools always gets a window, without docking or device mode.
+  Arc's engine quits when an extension moves a tab with DevTools open to another window; ours doesn't (2026-12-22).
 
 **Composition** (`results/arccore-vs-chromium-156.md`, `results/arc-files-1.170.0.txt`):
 - 7,823 source paths are compiled into the engine (only files that log or assert are visible):

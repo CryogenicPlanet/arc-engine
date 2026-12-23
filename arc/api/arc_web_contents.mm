@@ -219,7 +219,6 @@ ARC_EXPORT @interface WebContentsHostView : NSView
 - (void)hostPageView:(NSView*)view;
 - (void)fitPage;
 - (void)showToolbox:(NSView*)view;
-- (void)takeToolboxFrom:(WebContentsHostView*)host;
 - (void)placePageInToolbox:(CGRect)place;
 @end
 
@@ -974,6 +973,18 @@ void PostToUIDelegate(content::WebContents* contents, void (^deliver)(ArcWebCont
     if (owner && bridge.delegate) { deliver(owner, bridge.delegate); }
   });
 }
+
+// DevTools' toolbox page, kept with the page it belongs to. Chromium creates it once, and a page that an extension moves
+// to another window gets a new wrapper there, with a new view.
+constinit char kDevToolsToolboxKey = 0;
+struct DevToolsToolbox final : public base::SupportsUserData::Data {
+  base::WeakPtr<content::WebContents> page;
+  gfx::Rect place;
+};
+DevToolsToolbox* ToolboxOf(content::WebContents* contents) {
+  auto* toolbox = static_cast<DevToolsToolbox*>(contents->GetUserData(&kDevToolsToolboxKey));
+  return toolbox && toolbox->page ? toolbox : nullptr;
+}
 }  // namespace
 
 namespace arc {
@@ -1007,11 +1018,15 @@ void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& l
 // DevTools' toolbox page, under the inspected page for as long as it exists. As in Arc's engine, the app doesn't hear
 // about it: both are in the view it shows for the page (seen live 2026-12-22).
 void ShowDevToolsToolbox(content::WebContents* contents, content::WebContents* toolbox) {
+  auto shown = std::make_unique<DevToolsToolbox>();
+  shown->page = toolbox->GetWeakPtr();
+  contents->SetUserData(&kDevToolsToolboxKey, std::move(shown));
   [[ExistingWrapper(contents) hostView] showToolbox:toolbox->GetNativeView().GetNativeNSView()];
 }
 
 // Where the inspected page goes on the toolbox page: all of it, or the screen of the device it emulates.
 void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect& bounds) {
+  if (auto* shown = ToolboxOf(contents)) { shown->place = bounds; }
   [[ExistingWrapper(contents) hostView] placePageInToolbox:bounds.ToCGRect()];
 }
 }  // namespace arc
@@ -1032,11 +1047,6 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
 }
 - (void)hostPageView:(NSView*)view {
   if (view && view.superview != self) {
-    // A page that an extension moves to another window gets a new wrapper, and so a new host. DevTools' toolbox page has
-    // to come along, because Chromium creates it only once.
-    if ([view.superview isKindOfClass:WebContentsHostView.class]) {
-      [self takeToolboxFrom:static_cast<WebContentsHostView*>(view.superview)];
-    }
     _pageView = view;
     [self fitPage];
     [self addSubview:view];
@@ -1059,13 +1069,6 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [self addSubview:view positioned:NSWindowBelow relativeTo:nil];
   [self fitPage];
-}
-- (void)takeToolboxFrom:(WebContentsHostView*)host {
-  NSView* toolbox = host->_toolbox;
-  if (!toolbox) { return; }
-  const CGRect place = host->_placeInToolbox;
-  [self showToolbox:toolbox];
-  _placeInToolbox = place;
 }
 - (void)placePageInToolbox:(CGRect)place {
   // A page that fills the toolbox keeps filling it while the window changes size, and doesn't wait for DevTools to follow.
@@ -1519,6 +1522,10 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   }
   if (!_hostView) {
     _hostView = [[WebContentsHostView alloc] initWithContents:self];
+    if (auto* toolbox = ToolboxOf(_contents.get())) {
+      [_hostView showToolbox:toolbox->page->GetNativeView().GetNativeNSView()];
+      [_hostView placePageInToolbox:toolbox->place.ToCGRect()];
+    }
   }
   [_hostView hostPageView:view];
   return _hostView;
