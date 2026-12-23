@@ -60,8 +60,10 @@ const legacySessions = new Map();
 // For a playlist that is loaded once more: the generation that its sessions are
 // from.
 let loadedBefore = null;
+const renewedCdms = new Set();  // that have new WebKitMediaKeys for that
 function loadPlaylist(url, before) {
   loadedBefore = before ?? null;
+  renewedCdms.clear();
   buffers = new Map();
   mediaSource = null;
   opened = Promise.resolve();
@@ -121,8 +123,11 @@ function renewLegacySession(initData) {
         initData.every((byte, i) => of.request.initData[i] === byte)) {
       try {
         // WebKit never answers a second request for a key that its MediaKeys
-        // already asked for.
-        legacyKeys.delete(of.cdm);
+        // already asked for. All keys of the playlist share the new ones.
+        if (!renewedCdms.has(of.cdm)) {
+          renewedCdms.add(of.cdm);
+          legacyKeys.delete(of.cdm);
+        }
         openLegacySession(id, of);
       } catch (e) {
         fail(e);
