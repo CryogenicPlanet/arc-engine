@@ -41,14 +41,17 @@
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
 #include "base/process/kill.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/blocked_content/url_list_manager.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/infobars/content/content_infobar_manager.h"
+#include "components/input/native_web_keyboard_event.h"
 #include "components/permissions/permission_request_manager.h"
 #include "arc/common/ad_block_browser.h"
+#import <Carbon/Carbon.h>
 #import <objc/message.h>
 #include "content/public/browser/render_frame_host.h"
 #include "ui/gfx/geometry/rect.h"
@@ -66,6 +69,8 @@
 #include "content/public/browser/host_app_hooks.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/render_view_host.h"
+#include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -291,6 +296,12 @@ struct CoreSecuritySnapshot {
 - (void)webContents:(ArcWebContents*)contents didChangeAudibleState:(BOOL)audible;
 - (void)webContents:(ArcWebContents*)contents didChangeMuteState:(BOOL)muted;
 - (void)webContents:(ArcWebContents*)contents hasBlockedPopupWindowsChanged:(BOOL)blocked;
+// 0 is back, 1 is forward.
+- (BOOL)webContents:(ArcWebContents*)contents canExternallyNavigate:(NSUInteger)direction;
+- (void)webContents:(ArcWebContents*)contents willExternallyNavigate:(NSUInteger)direction;
+- (void)webContents:(ArcWebContents*)contents didConsumeKey:(int)key withModifierFlags:(int)flags
+    underlyingEventType:(NSUInteger)type;
+- (void)webContents:(ArcWebContents*)contents onCopyLinkToContextMenu:(NSString*)link;
 @end
 
 // The stored bridge survives nil unregister. Every nonnil delegate assignment
@@ -355,12 +366,14 @@ void InstallNavigationPolicyHook() {
 
 class ArcContentsObserver : public content::WebContentsObserver,
                             public blocked_content::UrlListManager::Observer,
+                            public content::RenderWidgetHost::InputEventObserver,
                             public zoom::ZoomObserver {
  public:
   ArcContentsObserver(content::WebContents* contents, ArcWebContents* wrapper)
       : content::WebContentsObserver(contents), wrapper_(wrapper),
         history_model_(arc::CreateCoreHistoryModel(contents)) {
     ObserveZoom();
+    ObserveKeys();
   }
   // A page that already had a wrapper (an extension moved it to another window) won't report these again.
   void FillFromLivePage() {
@@ -426,6 +439,7 @@ class ArcContentsObserver : public content::WebContentsObserver,
     if (committed && !in_page) {
       SetHasBlockedPopups(false);
       SelectText({});
+      ObserveKeys();
     }
     // Chrome attaches this helper when the page joins a browser.
     if (auto* popups = blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents());
@@ -593,9 +607,40 @@ class ArcContentsObserver : public content::WebContentsObserver,
   }
   // The page has a live process again: Arc takes its crashed-page screen away.
   void RenderViewReady() override {
+    ObserveKeys();
     PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
       if ([delegate respondsToSelector:@selector(webContentsRenderViewReady:)]) {
         [delegate webContentsRenderViewReady:owner];
+      }
+    });
+  }
+  void RenderViewDeleted(content::RenderViewHost* view) override {
+    if (keys_observation_.IsObservingSource(view->GetWidget())) { keys_observation_.RemoveObservation(view->GetWidget()); }
+  }
+  // The page used a key, so Arc's shortcut for it didn't run: Arc offers to run it when it's pressed again, and leaves
+  // Escape to a page that uses it. As in Arc's engine, not for keys pressed in a frame that has a process of its own.
+  void OnInputEventAck(const content::RenderWidgetHost&, blink::mojom::InputEventResultSource,
+                       blink::mojom::InputEventResultState state, const blink::WebInputEvent& event) override {
+    if (state != blink::mojom::InputEventResultState::kConsumed ||
+        !blink::WebInputEvent::IsKeyboardEventType(event.GetType()) ||
+        (event.GetModifiers() & blink::WebInputEvent::kFromDebugger) || !web_contents() ||
+        web_contents()->GetVisibility() == content::Visibility::HIDDEN) {
+      return;
+    }
+    NSEvent* key = static_cast<const input::NativeWebKeyboardEvent&>(event).os_event.Get();
+    if (!key || !IsShortcut(key)) { return; }
+    NSUInteger type = 0;
+    switch (event.GetType()) {
+      case blink::WebInputEvent::Type::kKeyDown: type = 1; break;
+      case blink::WebInputEvent::Type::kKeyUp: type = 2; break;
+      case blink::WebInputEvent::Type::kChar: type = 3; break;
+      default: break;
+    }
+    const int code = key.keyCode;
+    const int flags = static_cast<int>(key.modifierFlags);
+    PostUI(^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+      if ([delegate respondsToSelector:@selector(webContents:didConsumeKey:withModifierFlags:underlyingEventType:)]) {
+        [delegate webContents:owner didConsumeKey:code withModifierFlags:flags underlyingEventType:type];
       }
     });
   }
@@ -747,6 +792,26 @@ class ArcContentsObserver : public content::WebContentsObserver,
       if (owner && bridge.delegate) { deliver(owner, bridge.delegate); }
     });
   }
+  // The keys of the page itself. A page gets another widget when it moves to another process.
+  void ObserveKeys() {
+    content::RenderViewHost* view = web_contents() ? web_contents()->GetPrimaryMainFrame()->GetRenderViewHost() : nullptr;
+    if (view && !keys_observation_.IsObservingSource(view->GetWidget())) { keys_observation_.AddObservation(view->GetWidget()); }
+  }
+  // Arc's engine reports every key a page uses, also typed text. The app acts only on Escape and on keys with a modifier,
+  // so what the user types stays here. That includes characters typed with Option, such as @ on a German keyboard: a page
+  // can take text without a text field, for example a terminal. A password field is left alone.
+  bool IsShortcut(NSEvent* key) {
+    if (wrapper_.passwordTextFieldActive) { return false; }
+    if (key.keyCode == kVK_Escape || (key.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) {
+      return true;
+    }
+    if (!(key.modifierFlags & NSEventModifierFlagOption) || web_contents()->IsFocusedElementEditable()) { return false; }
+    // Only presses of keys have characters: asking the press of Option itself for them throws. A dead key has none yet.
+    NSString* typed = key.type == NSEventTypeKeyDown || key.type == NSEventTypeKeyUp ? key.characters : nil;
+    if (typed.length == 0) { return false; }
+    const unichar first = [typed characterAtIndex:0];
+    return first < ' ' || first == NSDeleteCharacter || (first >= NSUpArrowFunctionKey && first <= NSModeSwitchFunctionKey);
+  }
   static void ActivateTab(base::WeakPtr<content::WebContents> contents) {
     auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents.get()) : nullptr;
     BrowserWindowInterface* browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
@@ -783,6 +848,8 @@ class ArcContentsObserver : public content::WebContentsObserver,
   base::ScopedObservation<blocked_content::UrlListManager, blocked_content::UrlListManager::Observer>
       popups_observation_{this};
   base::ScopedObservation<zoom::ZoomController, zoom::ZoomObserver> zoom_observation_{this};
+  base::ScopedMultiSourceObservation<content::RenderWidgetHost, content::RenderWidgetHost::InputEventObserver>
+      keys_observation_{this};
   uint32_t next_navigation_id_ = 0;
   std::shared_ptr<arc::CoreHistoryModel> history_model_;
   std::u16string selected_text_;
@@ -820,7 +887,52 @@ uint64_t NextDiagnosticID() {
   static constinit uint64_t next = 0;
   return ++next;
 }
+// The page's wrapper, if it has one: a native event never creates it.
+ArcWebContents* ExistingWrapper(content::WebContents* contents) {
+  auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;
+  return data ? (data->wrapper ?: data->weak_wrapper) : nil;
+}
+
+// Tells the page's UI delegate later, if the app still has both then.
+void PostToUIDelegate(content::WebContents* contents, void (^deliver)(ArcWebContents*, id<CoreContentsDelegate>)) {
+  __weak ArcWebContents* weak_owner = ExistingWrapper(contents);
+  __weak CoreUIDelegateBridge* weak_bridge = [weak_owner coreUIDelegateBridge];
+  PostCoreUI(^{
+    ArcWebContents* owner __attribute__((objc_precise_lifetime)) = weak_owner;
+    CoreUIDelegateBridge* bridge __attribute__((objc_precise_lifetime)) = weak_bridge;
+    if (owner && bridge.delegate) { deliver(owner, bridge.delegate); }
+  });
+}
 }  // namespace
+
+namespace arc {
+// Asked while the fingers move, so the answer can't wait for a task. Arc says yes for back in a tab opened from another.
+bool CanSwipeOutOfPage(content::WebContents* contents, bool forward) {
+  ArcWebContents* owner __attribute__((objc_precise_lifetime)) = ExistingWrapper(contents);
+  id<CoreContentsDelegate> delegate = [owner uiDelegate];
+  return [delegate respondsToSelector:@selector(webContents:canExternallyNavigate:)] &&
+      [delegate webContents:owner canExternallyNavigate:forward ? 1 : 0];
+}
+
+// Arc closes the tab here, which must not happen inside the swipe's own event.
+void SwipeOutOfPage(content::WebContents* contents, bool forward) {
+  PostToUIDelegate(contents, ^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+    if ([delegate respondsToSelector:@selector(webContents:willExternallyNavigate:)]) {
+      [delegate webContents:owner willExternallyNavigate:forward ? 1 : 0];
+    }
+  });
+}
+
+// Arc then offers its own kind of link to the text, a quote.
+void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& link) {
+  NSString* text = base::SysUTF8ToNSString(link);
+  PostToUIDelegate(contents, ^(ArcWebContents* owner, id<CoreContentsDelegate> delegate) {
+    if ([delegate respondsToSelector:@selector(webContents:onCopyLinkToContextMenu:)]) {
+      [delegate webContents:owner onCopyLinkToContextMenu:text];
+    }
+  });
+}
+}  // namespace arc
 
 @implementation WebContentsHostView {
   __weak ArcWebContents* _hostedPage;
@@ -861,6 +973,24 @@ uint64_t NextDiagnosticID() {
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   if (self.window) { [_hostedPage returnToBrowserSoon]; }
+}
+// The three-finger swipe between pages. Not passed on, also when there's nowhere to go or it's up or down: Arc's window
+// takes the ones it gets for a change of Space.
+- (void)swipeWithEvent:(NSEvent*)event {
+  const CGFloat delta = event.deltaX;
+  content::WebContents* contents = [_hostedPage webContents];
+  if (delta == 0 || !contents) { return; }
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](base::WeakPtr<content::WebContents> page, bool back) {
+        if (!page || !tabs::TabInterface::MaybeGetFromContents(page.get())) { return; }
+        // Not chrome::GoBack: without history it can close the tab to return to the one that opened it, past the app.
+        content::NavigationController& history = page->GetController();
+        if (back && history.CanGoBack()) {
+          history.GoBack();
+        } else if (!back && history.CanGoForward()) {
+          history.GoForward();
+        }
+      }, contents->GetWeakPtr(), delta > 0));
 }
 - (void)passFocusToPage {
   ArcWebContents* contents __attribute__((objc_precise_lifetime)) = _hostedPage;

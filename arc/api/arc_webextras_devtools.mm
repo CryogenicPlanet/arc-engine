@@ -85,6 +85,17 @@ static void PostDevToolsDisplay(WebextrasDevToolsDelegateBridge* bridge,
 }
 // END WEBEXTRAS_DEVTOOLS_DISPLAY
 
+// What the frontend's button for picking an element, or for a screenshot of an area, turned on. 0 is off.
+static NSUInteger DevToolsInspectMode(const std::string& command) {
+  const auto message = base::JSONReader::ReadDict(command, base::JSON_PARSE_RFC);
+  const std::string* mode = message ? message->FindStringByDottedPath("params.mode") : nullptr;
+  if (!mode) { return 0; }
+  if (*mode == "searchForNode") { return 1; }
+  if (*mode == "searchForUAShadowDOM") { return 2; }
+  if (*mode == "captureAreaScreenshot") { return 3; }
+  return *mode == "showDistances" ? 4 : 0;
+}
+
 @interface NSObject (WebExtrasDevToolsInternal)
 - (void)didShowFrontend:(content::WebContents*)frontend docked:(BOOL)docked;
 @end
@@ -246,12 +257,14 @@ ARC_EXPORT @interface ArcWebContentsDevTools : NSObject {
   NSString* _requestedPanel;
   BOOL _opening;
   BOOL _shown;
+  NSUInteger _inspectMode;
 }
 - (instancetype)initWithArcWebContents:(ArcWebContents*)owner;
 @property(nonatomic, readonly) ArcWebContents* toolboxWebContents;
 - (void)setDelegate:(id<WebExtrasDevToolsDelegate>)delegate;
 - (void)receiveMessage:(NSString*)message error:(NSError*)error __attribute__((objc_direct));
 - (void)didShowFrontend:(content::WebContents*)frontend docked:(BOOL)docked;
+- (void)didChangeInspectMode:(NSUInteger)mode;
 - (void)frontendClosed __attribute__((objc_direct));
 - (void)resetFrontendState __attribute__((objc_direct));
 - (void)notifyFrontendClosed __attribute__((objc_direct));
@@ -288,6 +301,10 @@ bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
           if (!tools) { return arc::AppKnowsPage(inspected); }
           [tools didShowFrontend:frontend docked:docked];
           return true;
+        });
+    arcmod::GetDevToolsInspectModeHook() = base::BindRepeating(
+        [](content::WebContents* frontend, const std::string& command) {
+          [ToolsForContents(frontend) didChangeInspectMode:DevToolsInspectMode(command)];
         });
   }
   return self;
@@ -326,7 +343,23 @@ bool AppKnowsPage(content::WebContents* contents);  // arc_web_contents.mm
   PostDevToolsDisplay(_registeredDelegateBridge,
       contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>(), mode);
 }
+// The frontend sends the command once for each process of the page. Arc's engine tells the app once.
+- (void)didChangeInspectMode:(NSUInteger)mode {
+  content::WebContents* contents = [_owner webContents];
+  if (mode == _inspectMode || !contents) { return; }
+  _inspectMode = mode;
+  WebextrasDevToolsDelegateBridge* bridge = _registeredDelegateBridge;
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](WebextrasDevToolsDelegateBridge* bridge, base::WeakPtr<content::WebContents> page, NSUInteger mode) {
+        id<WebExtrasDevToolsDelegate> delegate = page ? bridge.delegate : nil;
+        ArcWebContentsDevTools* owner = bridge.owner;
+        if (owner && [delegate respondsToSelector:@selector(webContentsDevTools:inspectModeDidChange:)]) {
+          [delegate webContentsDevTools:owner inspectModeDidChange:mode];
+        }
+      }, bridge, contents->GetWeakPtr(), mode));
+}
 - (void)resetFrontendState {
+  _inspectMode = 0;
   _toolboxWebContents = nil;
   _frontend.reset();
   _opening = NO;

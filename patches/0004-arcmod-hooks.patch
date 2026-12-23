@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..bd9d4ab480
+index 0000000000..78d455a3b7
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,391 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -260,6 +260,28 @@ index 0000000000..bd9d4ab480
 +  return *hook;
 +}
 +
++// A swipe back or forward in a page with no history that way. The app may have somewhere else to go: a tab opened from
++// another one returns to it. "Can" is asked while the fingers move and decides whether the arrow shows; the other runs
++// when the swipe was finished, not when it was cancelled.
++using CanSwipeOutOfPageHook = base::RepeatingCallback<bool(content::WebContents*, bool forward)>;
++inline CanSwipeOutOfPageHook& GetCanSwipeOutOfPageHook() {
++  static base::NoDestructor<CanSwipeOutOfPageHook> hook;
++  return *hook;
++}
++using SwipeOutOfPageHook = base::RepeatingCallback<void(content::WebContents*, bool forward)>;
++inline SwipeOutOfPageHook& GetSwipeOutOfPageHook() {
++  static base::NoDestructor<SwipeOutOfPageHook> hook;
++  return *hook;
++}
++
++// "Copy Link to Highlight" in a page's menu has put |link| on the clipboard.
++using LinkToHighlightCopiedHook =
++    base::RepeatingCallback<void(content::WebContents*, const std::string& link)>;
++inline LinkToHighlightCopiedHook& GetLinkToHighlightCopiedHook() {
++  static base::NoDestructor<LinkToHighlightCopiedHook> hook;
++  return *hook;
++}
++
 +// The user deletes cookies and site data, or cached files, of a profile on the settings page. Called before Chromium
 +// starts, and returns what to run when it's done. |since|: the start of the chosen time range, null for all time.
 +using BrowsingDataClearedHook =
@@ -281,6 +303,15 @@ index 0000000000..bd9d4ab480
 +    bool docked)>;
 +inline DevToolsShowHook& GetDevToolsShowHook() {
 +  static base::NoDestructor<DevToolsShowHook> hook;
++  return *hook;
++}
++
++// A DevTools frontend starts or stops picking an element or a screenshot area in the page: |command| is its
++// Overlay.setInspectMode protocol message, on its way to the page.
++using DevToolsInspectModeHook =
++    base::RepeatingCallback<void(content::WebContents* frontend, const std::string& command)>;
++inline DevToolsInspectModeHook& GetDevToolsInspectModeHook() {
++  static base::NoDestructor<DevToolsInspectModeHook> hook;
 +  return *hook;
 +}
 +
@@ -471,6 +502,33 @@ index 1289aceab0..865b848442 100644
 +    }
 +  }
    return CreateVideoOverlayWindow(controller);
+ }
+ 
+diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
+index eac49f0f41..b871d663ce 100644
+--- a/chrome/browser/devtools/devtools_ui_bindings.cc
++++ b/chrome/browser/devtools/devtools_ui_bindings.cc
+@@ -39,6 +39,7 @@
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/about_flags.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/devtools/aida_service_handler.h"
+ #include "chrome/browser/devtools/devtools_file_watcher.h"
+@@ -2415,6 +2416,14 @@ void DevToolsUIBindings::DispatchProtocolMessageFromDevToolsFrontend(
+   if (!agent_host_) {
+     return;
+   }
++  // The frontend writes a command's method right after its id.
++  if (const auto& hook = arcmod::GetDevToolsInspectModeHook();
++      hook &&
++      std::string_view(message).substr(0, 64).contains(
++          "\"Overlay.setInspectMode\"") &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    hook.Run(web_contents_, message);
++  }
+   agent_host_->DispatchProtocolMessage(this, base::as_byte_span(message));
  }
  
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
@@ -944,6 +1002,100 @@ index fee3e45e9e..2d2d1e4b96 100644
    return CreatePermissionPrompt(web_contents, delegate);
  }
  
+diff --git a/chrome/browser/renderer_context_menu/link_to_text_menu_observer.cc b/chrome/browser/renderer_context_menu/link_to_text_menu_observer.cc
+index 4f9391f82e..c5a6861b19 100644
+--- a/chrome/browser/renderer_context_menu/link_to_text_menu_observer.cc
++++ b/chrome/browser/renderer_context_menu/link_to_text_menu_observer.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <memory>
+ 
++#include "base/command_line.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
+@@ -16,6 +17,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -296,6 +298,11 @@ void LinkToTextMenuObserver::ExecuteCopyLinkToText() {
+   CHECK(generated_link_.has_value(), base::NotFatalUntil::M163);
+ 
+   CopyTextToClipboard(generated_link_.value());
++  if (const auto& hook = arcmod::GetLinkToHighlightCopiedHook();
++      hook &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    hook.Run(proxy_->GetWebContents(), generated_link_.value());
++  }
+ 
+   LogDesktopLinkGenerationCopiedLinkType(
+       shared_highlighting::LinkGenerationCopiedLinkType::
+diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+index efab23b347..8839f561d7 100644
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+@@ -6,8 +6,10 @@
+ 
+ #include <cmath>
+ 
++#include "base/command_line.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "chrome/browser/actor/ui/actor_overlay_ui.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/glic/host/guest_util.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -24,6 +26,7 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/preloading.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -178,6 +181,18 @@ - (BOOL)canNavigateInDirection:(history_swiper::NavigationDirection)direction
+     return NO;
+   }
+ 
++  // ArcMod: Arc itself returns from a tab to the one that opened it. Chrome's
++  // own way back to the opener would close the tab without telling the app.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    const bool forward = direction == history_swiper::kForwards;
++    content::NavigationController& history = webContents->GetController();
++    if (forward ? history.CanGoForward() : history.CanGoBack()) {
++      return YES;
++    }
++    const auto& hook = arcmod::GetCanSwipeOutOfPageHook();
++    return hook && hook.Run(webContents, forward);
++  }
++
+   if (direction == history_swiper::kForwards) {
+     return chrome::CanGoForward(webContents);
+   } else {
+@@ -192,6 +207,19 @@ - (void)navigateInDirection:(history_swiper::NavigationDirection)direction
+     return;
+   }
+ 
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    const bool forward = direction == history_swiper::kForwards;
++    content::NavigationController& history = webContents->GetController();
++    if (forward && history.CanGoForward()) {
++      history.GoForward();
++    } else if (!forward && history.CanGoBack()) {
++      history.GoBack();
++    } else if (const auto& hook = arcmod::GetSwipeOutOfPageHook()) {
++      hook.Run(webContents, forward);
++    }
++    return;
++  }
++
+   if (direction == history_swiper::kForwards) {
+     chrome::GoForward(webContents);
+   } else {
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
 index 9afc7ce950..3d8fe2eaae 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc

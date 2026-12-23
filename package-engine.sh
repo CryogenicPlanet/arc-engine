@@ -13,4 +13,5 @@ STOCK="$E/swap/stock-1.168.0/Arc.app"
 FRAMEWORK="$E/chromium/src/${ARC_ENGINE_OUT:-out/Base}/Chromium.app/Contents/Frameworks/ArcCore.framework"
 [ -d "$STOCK" ] || { echo "missing $STOCK (unpack ArcMod's bin/Arc-1.168.0-88413.app.tar.xz there)"; exit 1; }
 [ -d "$FRAMEWORK" ] || { echo "missing $FRAMEWORK (build first: ./build-babysit.sh)"; exit 1; }
+python3 "$E/tests/recorder/callbacks.py" || { echo "the engine no longer calls something that Arc's app needs (above)"; exit 1; }
 cd "$ARCMOD" && bun tools/build-mod.ts --agent "$SLUG" --source "$STOCK" --engine "$FRAMEWORK"
