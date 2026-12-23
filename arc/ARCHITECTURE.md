@@ -124,8 +124,13 @@ keeps the identity it loaded with (`IsSafariPage()`), so one that plays isn't cu
   ArcMod asks (`gaveUp`). It also asks when no license comes for 10 seconds, or when three playlists fail and none
   played for 30 seconds in between: WebKit accepts any license, and only fails where a track's protected part starts.
   There it asks for the key again and waits. If the site's player doesn't answer and nothing plays for 5 seconds, the
-  hidden page reports the track as failed. Once the protected part has played, the key is good, and a later wait isn't
-  a failure (`bun test ./tests/player-page`).
+  hidden page reports the track as failed. Once something has played that needs the key, a later wait isn't a failure
+  (`bun test ./tests/player-page`). What needs it: the parts the key is for, but for their first 30 seconds.
+  The site writes the playlist. Spotify's public player script (read signed out in 2026-12) puts one key line before
+  everything. Compass's authors found that its tracks play about 10 seconds in the clear with Widevine. With our test
+  streams in that shape, WebKit played nothing without the key, not even the segments that aren't protected, and the
+  track failed after 5 seconds. The 30 seconds are for a file where it does play them. Open: we haven't seen a real
+  playlist or track of Spotify's.
   When Chromium's GPU process dies, the page may need a reload to show the picture again.
 
 License messages and keys are never logged. For tests, `ArcFairPlay:test_site/127.0.0.1` adds one more host.

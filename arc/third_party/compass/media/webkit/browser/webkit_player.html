@@ -112,15 +112,24 @@ function answered(request) {
     }
   }
 }
-// The page may still answer, and what comes before the part with this key
-// plays on. So only after five seconds in a row with nothing to play. Once
-// that part plays, the key is good, and a later wait has another reason.
+// A part can start with some seconds that aren't protected, behind its key's
+// line. Spotify's player writes one such line before everything, and its
+// tracks are said to start with about 10 seconds in the clear. With our test
+// streams WebKit doesn't play those without the key; should it do so for
+// another file, that says nothing about the key. As long as the engine takes to
+// call a playlist played (kPlaylistPlays).
+const MAY_BE_CLEAR = 30;
+// The page may still answer, and what needs no key plays on. So only after five
+// seconds in a row with nothing to play. Once something plays that needs this
+// key, the key is good, and a later wait has another reason.
 function failIfStuck(initData) {
   if ([...askedAgain.values()].some((of) => isRequestFor({initData: of}, initData))) {
     return;
   }
   const of = generation;
-  const from = startOfKey(video.src, initData);
+  const parts = partsWithKey(video.src, initData);
+  const needsKey = (time) => parts.some(([start, end]) =>
+      time > start + MAY_BE_CLEAR && time < end);
   let seconds = 0;
   let before = null;  // where it was playing a second ago
   const timer = setInterval(() => {
@@ -131,7 +140,8 @@ function failIfStuck(initData) {
     const at = video.currentTime;
     const plays = video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
         !video.seeking;
-    if (plays && before !== null && before > from + 0.5 && at > before) {
+    if (plays && before !== null && needsKey(before) &&
+        needsKey(at) && at > before) {
       stopWaiting(timer);
       return;
     }
@@ -146,24 +156,38 @@ function failIfStuck(initData) {
   askedAgain.set(timer, initData);
 }
 
-// Where in a playlist, in seconds, the first part with a key starts. Playlists
-// come as data: URLs, and so do the variants in one (webkit_playlist.cc). 0 if
-// the key isn't found.
-function startOfKey(url, initData) {
+// Which parts of a playlist a key is for, as [start, end] in seconds. The site
+// writes the playlist. It and the variants in it come as data: URLs
+// (webkit_playlist.cc). All of it, if the key isn't found.
+function partsWithKey(url, initData) {
   // [u32 length][the key's URI in UTF-16LE]
   const key = `URI="${new TextDecoder('utf-16le').decode(initData.slice(4))}"`;
   const find = (url) => {
+    const parts = [];
     let time = 0;
     let duration = 0;
-    for (const line of atob(url.slice(url.indexOf(',') + 1)).split('\n')) {
-      if (line.startsWith('#EXT-X-KEY:') && line.includes(key)) {
-        return time;
+    let start = null;
+    const end = () => {
+      if (start !== null && time > start) {
+        parts.push([start, time]);
       }
-      if (line.startsWith('#EXTINF:')) {
+      start = null;
+    };
+    for (const line of atob(url.slice(url.indexOf(',') + 1)).split('\n')) {
+      if (line.startsWith('#EXT-X-KEY:')) {
+        // A key is for what follows, until there's another one or none. A line
+        // in another system's format goes with it.
+        if (line.includes(key)) {
+          start ??= time;
+        } else if (line.includes('METHOD=NONE') ||
+                   line.includes('KEYFORMAT="com.apple.streamingkeydelivery"')) {
+          end();
+        }
+      } else if (line.startsWith('#EXTINF:')) {
         duration = parseFloat(line.slice('#EXTINF:'.length)) || 0;
       } else if (/^data:|^#EXT-X-MEDIA:.*"data:/.test(line)) {
         const found = find(line.match(/data:[^"]*/)[0]);
-        if (found !== null) {
+        if (found.length) {
           return found;
         }
       } else if (line && !line.startsWith('#')) {
@@ -171,9 +195,11 @@ function startOfKey(url, initData) {
         duration = 0;
       }
     }
-    return null;
+    end();
+    return parts;
   };
-  return find(url) ?? 0;
+  const parts = find(url);
+  return parts.length ? parts : [[0, Infinity]];
 }
 
 // What safari_page.js packs: "cpsk", then [u32 BE length][string] for the key

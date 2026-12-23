@@ -14,6 +14,8 @@ const key = (name: string): string => `#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://$
 const url = (playlist: string): string => `data:application/vnd.apple.mpegurl;base64,${btoa(`#EXTM3U\n${playlist}#EXT-X-ENDLIST`)}`;
 // 12 seconds that aren't protected, then the part with the key "a".
 const openStart = segment(6) + segment(6) + key("a") + segment(100);
+// As Spotify's web player writes them: one key before everything. If something isn't protected, it comes after its line.
+const spotify = key("a") + segment(10).repeat(20);
 
 class Video extends EventTarget {
   readyState = 4;
@@ -102,14 +104,37 @@ test("a seek into the protected part isn't playing there", async () => {
 });
 test("once the protected part has played, a later wait is no error", async () => {
   const page = open(openStart); await page.start();
-  page.seconds(16, "plays"); page.seconds(30, "waits");
+  page.seconds(46, "plays"); page.seconds(30, "waits");
   expect(page.errors).toHaveLength(0); expect(page.timers.size).toBe(0);
+});
+test("also when it's reached with a seek", async () => {
+  const page = open(openStart); await page.start();
+  page.seconds(3, "plays"); page.video.currentTime = 60; page.seconds(3, "plays"); page.seconds(30, "waits");
+  expect(page.errors).toHaveLength(0);
+});
+test("ten seconds that play behind the key's line, but may not be protected, don't mean that the key is good", async () => {
+  const page = open(spotify); await page.start();
+  page.seconds(10, "plays"); page.seconds(5, "waits"); expect(page.errors).toHaveLength(1);
+});
+for (const [name, next] of [["with another key", key("b")], ["without protection", "#EXT-X-KEY:METHOD=NONE\n"]] as const) {
+  test(`a later part ${name} that plays doesn't mean that the key is good`, async () => {
+    const page = open(openStart + next + segment(100)); await page.start();
+    page.seconds(3, "plays"); page.video.currentTime = 160; page.seconds(3, "plays");
+    page.video.currentTime = 20; page.seconds(5, "waits"); expect(page.errors).toHaveLength(1);
+  });
+}
+test("a line for another system doesn't end the key's part, and the key can come back", async () => {
+  const other = `#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"\n`;
+  for (const [playlist, at] of [[key("a") + other + segment(100), 50], [key("a") + segment(100) + key("b") + segment(100) + key("a") + segment(100), 250]] as const) {
+    const page = open(playlist); await page.start();
+    page.video.currentTime = at; page.seconds(3, "plays"); page.seconds(30, "waits"); expect(page.errors).toHaveLength(0);
+  }
 });
 test("the same in a playlist of variants", async () => {
   const page = open(`#EXT-X-STREAM-INF:BANDWIDTH=128000\n${url(openStart)}\n`); await page.start();
   page.seconds(12, "plays"); page.seconds(5, "waits"); expect(page.errors).toHaveLength(1);
   const good = open(`#EXT-X-STREAM-INF:BANDWIDTH=128000\n${url(openStart)}\n`); await good.start();
-  good.seconds(16, "plays"); good.seconds(30, "waits"); expect(good.errors).toHaveLength(0);
+  good.seconds(46, "plays"); good.seconds(30, "waits"); expect(good.errors).toHaveLength(0);
 });
 test("a page that answers on the session it has isn't silent", async () => {
   const page = open(key("a") + segment(100)), session = await page.start();
