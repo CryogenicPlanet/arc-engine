@@ -91,6 +91,9 @@ class WebKitPlayerPage : public base::RefCounted<WebKitPlayerPage> {
   bool is_gone() const { return gone_; }
 
 
+  // Counts the page's players: Reset() starts the next one's.
+  int generation() const { return generation_; }
+
   // Keeps `data` for the page to fetch (an append's bytes); returns its
   // chunk number.
   int AddChunk(base::span<const uint8_t> data);

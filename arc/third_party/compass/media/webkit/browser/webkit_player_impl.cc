@@ -81,6 +81,7 @@ WebKitPlayerImpl::WebKitPlayerImpl(
 void WebKitPlayerImpl::TakePage() {
   WebKitPlayerPage::Client* before = page_->player();
   page_->set_player(this);
+  page_taken_ = false;
   if (before) {
     page_->Reset();
     before->OnPageTaken();
@@ -88,6 +89,9 @@ void WebKitPlayerImpl::TakePage() {
   if (on_playlist_) {
     loading_ = base::TimeTicks::Now();
     page_->OfferIn(kMayLoad);
+  }
+  if (volume_) {
+    SetVolume(*volume_);
   }
   // The page's video may be muted from a player before.
   DidUpdateAudioMutingState(web_contents() && web_contents()->IsAudioMuted());
@@ -108,16 +112,36 @@ void WebKitPlayerImpl::OnPageTaken() {
   if (!on_playlist_) {
     return;
   }
-  // Nothing answers these any more.
-  auto seeks = std::exchange(seeks_, {});
-  // One that has played is paused or at its end, and only errs if it's asked to
-  // go on. One that was still loading or seeking would never finish.
-  if (playlist_played_ == 0 || !seeks.empty()) {
+  if (ready_state_ && rate_ == 0) {
+    // Paused: it takes the page back when it plays.
+    SendPaused();
+  } else {
+    // It would never finish loading, or stop without a word.
     client_->OnError("another player took the page");
   }
-  for (auto& [seq, callback] : seeks) {
+  // The page doesn't answer these any more.
+  for (auto& [seq, callback] : std::exchange(seeks_, {})) {
     std::move(callback).Run();
   }
+}
+
+void WebKitPlayerImpl::SendPaused() {
+  auto state = ready_state_.Clone();
+  state->media_time = base::Seconds(playlist_time_);
+  state->rate = 0;
+  client_->OnStateChange(std::move(state));
+}
+
+bool WebKitPlayerImpl::TakePageBack() {
+  if (!ready_state_ || page_->is_gone()) {
+    client_->OnError("another player took the page");
+    return false;
+  }
+  TakePage();
+  LoadCheckedPlaylist();
+  resume_seek_ = next_seek_;
+  Seek(base::Seconds(playlist_time_), base::DoNothing());
+  return true;
 }
 
 void WebKitPlayerImpl::OnPageFree() {
@@ -254,8 +278,12 @@ void WebKitPlayerImpl::LoadPlaylist(mojo_base::BigBuffer playlist) {
 
 void WebKitPlayerImpl::LoadCheckedPlaylist() {
   if (HasPage() && !playlist_url_.empty()) {
-    Relay(base::DictValue().Set("op", "load").Set(
-        "url", std::exchange(playlist_url_, std::string())));
+    auto load = base::DictValue().Set("op", "load").Set("url", playlist_url_);
+    if (loaded_generation_) {
+      load.Set("before", *loaded_generation_);
+    }
+    loaded_generation_ = page_->generation();
+    Relay(std::move(load));
   }
 }
 
@@ -303,9 +331,18 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
         duration && *duration == "Infinity") {
       state->duration = std::numeric_limits<double>::infinity();
     }
+    if (seeks_.contains(resume_seek_)) {
+      // The playlist starts over, but the element is still where it was.
+      state->media_time = base::Seconds(playlist_time_);
+      state->rate = 0;
+      state->have_enough = false;
+    }
     // Seeks jump further.
     const double moved = state->media_time.InSecondsF() - playlist_time_;
     playlist_time_ = state->media_time.InSecondsF();
+    if (on_playlist_ && state->have_enough) {
+      ready_state_ = state.Clone();
+    }
     if (on_playlist_ && state->rate > 0 && moved > 0 && moved < 2) {
       playlist_played_ += moved;
       if (playlist_played_ > kPlaylistPlays) {
@@ -448,8 +485,7 @@ void WebKitPlayerImpl::UnmarkEndOfStream() {
 }
 
 void WebKitPlayerImpl::SetRate(double rate) {
-  if (on_playlist_ && page_taken_ && rate > 0) {
-    client_->OnError("another player took the page");
+  if (page_taken_ && on_playlist_ && rate > 0 && !TakePageBack()) {
     return;
   }
   if (rate == 0 && rate_ > 0) {
@@ -461,12 +497,17 @@ void WebKitPlayerImpl::SetRate(double rate) {
 }
 
 void WebKitPlayerImpl::Seek(base::TimeDelta time, SeekCallback callback) {
+  ended_ = false;
+  if (on_playlist_) {
+    playlist_time_ = time.InSecondsF();
+  }
   if (on_playlist_ && page_taken_) {
-    client_->OnError("another player took the page");
+    if (ready_state_) {
+      SendPaused();
+    }
     std::move(callback).Run();
     return;
   }
-  ended_ = false;
   int seq = next_seek_++;
   seeks_[seq] = std::move(callback);
   Relay(base::DictValue()
@@ -476,6 +517,7 @@ void WebKitPlayerImpl::Seek(base::TimeDelta time, SeekCallback callback) {
 }
 
 void WebKitPlayerImpl::SetVolume(float volume) {
+  volume_ = volume;
   Relay(base::DictValue().Set("op", "volume").Set("volume", volume));
 }
 
