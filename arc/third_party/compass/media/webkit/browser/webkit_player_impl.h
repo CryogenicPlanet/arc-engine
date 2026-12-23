@@ -13,6 +13,7 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/time/time.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "arc/third_party/compass/media/webkit/browser/webkit_player_page.h"
@@ -23,6 +24,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "url/gurl.h"
 
 namespace compass::webkit {
 
@@ -39,7 +41,9 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
  public:
   // Takes over `page`: a player the page still has (the element's previous
   // one, on its way out) stops driving it, and the page's video gets a new
-  // MediaSource, and the MediaKeys of FairPlay CDM `cdm_id` if given.
+  // MediaSource, and the MediaKeys of FairPlay CDM `cdm_id` if given. A
+  // playlist's player first waits while another plays: a page can have a second
+  // element ready for the next track.
   WebKitPlayerImpl(scoped_refptr<WebKitPlayerPage> page,
                    mojo::PendingReceiver<mojom::WebKitPlayer> receiver,
                    mojo::PendingRemote<mojom::WebKitPlayerClient> client,
@@ -53,7 +57,9 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
                    // can be some seconds into a track (the start of Spotify's
                    // isn't protected). So it plays once it has for 30 s, or to
                    // its end.
-                   base::RepeatingCallback<void(bool plays)> on_playlist);
+                   // It's for a page at `playlist_page`.
+                   base::RepeatingCallback<void(bool plays)> on_playlist,
+                   const GURL& playlist_page);
   WebKitPlayerImpl(const WebKitPlayerImpl&) = delete;
   WebKitPlayerImpl& operator=(const WebKitPlayerImpl&) = delete;
   ~WebKitPlayerImpl() override;
@@ -96,6 +102,9 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   void OnPageMessage(const std::string& op,
                      const base::DictValue& message) override;
   void OnPageGone() override;
+  bool IsBusy() const override;
+  void OnPageTaken() override;
+  void OnPageFree() override;
 
   // content::WebContentsObserver:
   void DidUpdateAudioMutingState(bool muted) override;
@@ -104,6 +113,9 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
  private:
   // Whether the page is still this player's (a newer player took it over).
   bool HasPage() const { return page_->player() == this; }
+  void TakePage();
+  void LoadCheckedPlaylist();
+  void ReportPlaylistFailed();
   void SetAudible(bool audible);
   void Fail(const std::string& message);
   void Relay(base::DictValue message) {
@@ -120,6 +132,18 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
 
   base::OnceClosure on_failed_;
   base::RepeatingCallback<void(bool plays)> on_playlist_;
+  const GURL playlist_page_;
+  // The checked playlist's data: URL, until there's a page to load it.
+  std::string playlist_url_;
+  // Each playlist counts once.
+  bool playlist_failed_ = false;
+  // A newer player has the page.
+  bool page_taken_ = false;
+  // What the element wants. Chromium also sets 0 for a moment around a seek.
+  double rate_ = 0;
+  bool ended_ = false;
+  base::TimeTicks stopped_;
+  static constexpr base::TimeDelta kStaysBusy = base::Seconds(1);
   static constexpr double kPlaylistPlays = 30;
   double playlist_time_ = 0;
   double playlist_played_ = 0;

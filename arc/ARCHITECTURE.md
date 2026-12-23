@@ -94,10 +94,19 @@ Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: N
   plays them with Apple's FairPlay. Decryption stays in WebKit's processes. The GPU process shows its layer where the
   page draws its video, so the page's own controls and captions are on top.
 - **Playlists.** Spotify writes an HLS playlist for each track and gives it to a media element. Chromium can't decrypt
-  those, so the hidden WKWebView plays them. The browser process first writes the playlist again from its parts
-  (`webkit_playlist.h`), and refuses one with anything but media on public https hosts and FairPlay's own keys. A host
-  name that leads to a local address isn't caught. Playlists from the network still play in Chromium. The sound of a
-  playlist doesn't go through the page's Web Audio, so Spotify's loudness levelling has no effect.
+  those, so the hidden WKWebView plays them, for https pages only. The browser process first writes the playlist again
+  from a copy of its own (`webkit_playlist.h`), and refuses one with anything but media on the hosts where that site keeps
+  its media (`IsPlaylistMedia()`) and FairPlay's own keys. The log names a refused host. What's left: macOS's player
+  follows redirects, also from https to http and to a private address (tested; Arc's Info.plist has
+  `NSAllowsArbitraryLoads`). So one of the site's own media hosts could still send it there. Playlists from the network
+  still play in Chromium. The sound of a playlist doesn't go through the page's Web Audio, so Spotify's loudness levelling
+  has no effect, as in Safari.
+- **One player at a time.** A document's players share one hidden page. A new player takes it over, but one for a playlist
+  waits until the player before it has stopped for a second, ended or gone. An element that loses its player gets an error:
+  at once if it was still loading, otherwise when it's asked to go on.
+- **Data.** The hidden pages of a profile share a WebKit data store, where FairPlay keeps what makes this Mac the same
+  device to a service each time. Clear Browsing Data (cookies and site data) clears it, and deleting the profile removes
+  it. Netflix and Spotify share it. Sites can't read it.
 - **Failure.** `ArcModProtectedMediaFailed` is posted with key system `com.apple.fps`, and ArcMod shows the site in
   its own Safari view instead. A player that closes three sessions without answering them may be skipping, so then
   ArcMod asks (`gaveUp`). It also asks when no license comes for 10 seconds, or when three playlists fail and none

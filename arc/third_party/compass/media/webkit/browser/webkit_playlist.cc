@@ -16,10 +16,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "net/base/data_url.h"
-#include "net/base/ip_address.h"
-#include "net/base/url_util.h"
 #include "url/gurl.h"
-#include "url/url_constants.h"
 
 namespace compass::webkit {
 
@@ -53,41 +50,30 @@ constexpr auto kTags = base::MakeFixedFlatMap<std::string_view, Tag>({
     {"#EXTM3U", {false, Uri::kNone}},
 });
 
-bool IsPublicHost(const GURL& url) {
-  if (net::IsLocalhost(url)) {
-    return false;
-  }
-  if (url.HostIsIPAddress()) {
-    net::IPAddress address;
-    return address.AssignFromIPLiteral(url.HostNoBrackets()) &&
-           address.IsPubliclyRoutable();
-  }
-  const std::string_view host =
-      base::TrimString(url.host(), ".", base::TRIM_TRAILING);
-  return host.find('.') != std::string_view::npos && !host.ends_with(".local");
-}
-
-std::optional<std::string> CheckMedia(std::string_view text) {
+std::optional<std::string> CheckMedia(std::string_view text, const GURL& page) {
   const GURL url(text);
-  if (!url.is_valid() || url.has_username() || url.has_password()) {
-    return std::nullopt;
-  }
-  const bool test = url.SchemeIsHTTPOrHTTPS() && IsFairPlayTestHost(url.host());
-  if (!test && !(url.SchemeIs(url::kHttpsScheme) && IsPublicHost(url))) {
+  if (!IsPlaylistMedia(page, url)) {
+    // The host alone: the rest of an address can be a person's.
+    LOG(ERROR) << "WebKit playlist: media from a host that isn't allowed: "
+               << (url.is_valid() ? url.host() : std::string());
     return std::nullopt;
   }
   return url.spec();
 }
 
-std::optional<std::string> Check(std::string_view playlist, bool nested);
+std::optional<std::string> Check(std::string_view playlist,
+                                 const GURL& page,
+                                 bool nested);
 
-std::optional<std::string> CheckVariant(std::string_view text, bool nested) {
+std::optional<std::string> CheckVariant(std::string_view text,
+                                        const GURL& page,
+                                        bool nested) {
   std::string mime_type, charset, data;
   if (nested || !base::StartsWith(text, "data:") ||
       !net::DataURL::Parse(GURL(text), &mime_type, &charset, &data)) {
     return std::nullopt;
   }
-  std::optional<std::string> checked = Check(data, /*nested=*/true);
+  std::optional<std::string> checked = Check(data, page, /*nested=*/true);
   if (!checked) {
     return std::nullopt;
   }
@@ -97,24 +83,26 @@ std::optional<std::string> CheckVariant(std::string_view text, bool nested) {
 
 std::optional<std::string> CheckUri(Uri kind,
                                     std::string_view text,
+                                    const GURL& page,
                                     bool nested) {
   switch (kind) {
     case Uri::kNone:
       return std::nullopt;
     case Uri::kMedia:
-      return CheckMedia(text);
+      return CheckMedia(text, page);
     case Uri::kKey:
       return base::StartsWith(text, "skd://")
                  ? std::make_optional(std::string(text))
                  : std::nullopt;
     case Uri::kVariant:
-      return CheckVariant(text, nested);
+      return CheckVariant(text, page, nested);
   }
 }
 
 // NAME=value and NAME="value", separated by commas.
 std::optional<std::string> CheckAttributes(std::string_view text,
                                            Uri kind,
+                                           const GURL& page,
                                            bool nested) {
   std::vector<std::string> out;
   while (true) {
@@ -145,7 +133,7 @@ std::optional<std::string> CheckAttributes(std::string_view text,
     }
     if (name == "URI") {
       std::optional<std::string> uri =
-          quoted ? CheckUri(kind, value, nested) : std::nullopt;
+          quoted ? CheckUri(kind, value, page, nested) : std::nullopt;
       if (!uri) {
         return std::nullopt;
       }
@@ -166,7 +154,9 @@ std::optional<std::string> CheckAttributes(std::string_view text,
   }
 }
 
-std::optional<std::string> Check(std::string_view playlist, bool nested) {
+std::optional<std::string> Check(std::string_view playlist,
+                                 const GURL& page,
+                                 bool nested) {
   if (playlist.size() > kMaxPlaylistBytes || !base::IsStringUTF8(playlist) ||
       std::ranges::any_of(playlist, [](char c) {
         return base::IsAsciiControl(c) && c != '\n' && c != '\r' && c != '\t';
@@ -183,7 +173,8 @@ std::optional<std::string> Check(std::string_view playlist, bool nested) {
     }
     if (!line.starts_with('#')) {
       std::optional<std::string> uri =
-          CheckUri(variant_next ? Uri::kVariant : Uri::kMedia, line, nested);
+          CheckUri(variant_next ? Uri::kVariant : Uri::kMedia, line, page,
+                   nested);
       if (!uri) {
         LOG(ERROR) << "WebKit playlist: an address that isn't allowed";
         return std::nullopt;
@@ -209,7 +200,8 @@ std::optional<std::string> Check(std::string_view playlist, bool nested) {
     std::optional<std::string> attributes =
         colon == std::string_view::npos
             ? std::nullopt
-            : CheckAttributes(line.substr(colon + 1), tag->second.uri, nested);
+            : CheckAttributes(line.substr(colon + 1), tag->second.uri, page,
+                              nested);
     if (!attributes) {
       LOG(ERROR) << "WebKit playlist: attributes that aren't allowed";
       return std::nullopt;
@@ -225,8 +217,9 @@ std::optional<std::string> Check(std::string_view playlist, bool nested) {
 
 }  // namespace
 
-std::optional<std::string> CheckPlaylist(std::string_view playlist) {
-  return Check(playlist, /*nested=*/false);
+std::optional<std::string> CheckPlaylist(std::string_view playlist,
+                                         const GURL& page) {
+  return Check(playlist, page, /*nested=*/false);
 }
 
 }  // namespace compass::webkit

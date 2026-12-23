@@ -8,7 +8,9 @@
 #include <utility>
 #include <vector>
 
+#include "arc/third_party/compass/media/webkit/browser/webkit_player_factory_impl.h"
 #include "base/files/file_path.h"
+#include "base/time/time.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "base/task/sequenced_task_runner.h"
@@ -460,6 +462,7 @@ ArcBrowserContext* ArcContextForProfile(Profile* profile, NSUInteger type) {
   }
   manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
       path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
+  compass::webkit::WebKitPlayerFactoryImpl::ClearProfileData(path, base::Time(), /*all=*/true);
   return YES;
 }
 

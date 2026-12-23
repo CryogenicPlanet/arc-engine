@@ -58,24 +58,57 @@ WebKitPlayerImpl::WebKitPlayerImpl(
     content::WebContents* web_contents,
     base::OnceClosure on_disconnect,
     base::OnceClosure on_failed,
-    base::RepeatingCallback<void(bool plays)> on_playlist)
+    base::RepeatingCallback<void(bool plays)> on_playlist,
+    const GURL& playlist_page)
     : content::WebContentsObserver(web_contents),
       page_(std::move(page)),
       receiver_(this, std::move(receiver)),
       client_(std::move(client)),
       on_failed_(std::move(on_failed)),
-      on_playlist_(std::move(on_playlist)) {
-  const bool taken_over = page_->player();
-  page_->set_player(this);
+      on_playlist_(std::move(on_playlist)),
+      playlist_page_(playlist_page) {
   receiver_.set_disconnect_handler(std::move(on_disconnect));
-  if (taken_over) {
-    page_->Reset();
+  if (on_playlist_ && page_->player() && page_->player()->IsBusy()) {
+    page_->Wait(this);
+    return;
   }
+  TakePage();
   if (cdm_id) {
     SetCdm(*cdm_id);
   }
+}
+
+void WebKitPlayerImpl::TakePage() {
+  WebKitPlayerPage::Client* before = page_->player();
+  page_->set_player(this);
+  if (before) {
+    page_->Reset();
+    before->OnPageTaken();
+  }
   // The page's video may be muted from a player before.
-  DidUpdateAudioMutingState(web_contents && web_contents->IsAudioMuted());
+  DidUpdateAudioMutingState(web_contents() && web_contents()->IsAudioMuted());
+}
+
+bool WebKitPlayerImpl::IsBusy() const {
+  return HasPage() && !ended_ &&
+         (rate_ > 0 || !seeks_.empty() ||
+          (!stopped_.is_null() &&
+           base::TimeTicks::Now() - stopped_ < kStaysBusy));
+}
+
+void WebKitPlayerImpl::OnPageTaken() {
+  SetAudible(false);
+  page_taken_ = true;
+  // One that has played is paused or at its end, and only errs if it's asked to
+  // go on. One that was still loading would never finish.
+  if (on_playlist_ && playlist_played_ == 0) {
+    client_->OnError("another player took the page");
+  }
+}
+
+void WebKitPlayerImpl::OnPageFree() {
+  TakePage();
+  LoadCheckedPlaylist();
 }
 
 void WebKitPlayerImpl::DidUpdateAudioMutingState(bool muted) {
@@ -158,6 +191,7 @@ void WebKitPlayerImpl::SetAudible(bool audible) {
 
 WebKitPlayerImpl::~WebKitPlayerImpl() {
   SetAudible(false);
+  page_->StopWaiting(this);
   for (auto& [seq, callback] : seeks_) {
     std::move(callback).Run();
   }
@@ -166,6 +200,7 @@ WebKitPlayerImpl::~WebKitPlayerImpl() {
     // The page outlives its player (its CDMs keep it): empty the video
     // element for the next.
     page_->Reset();
+    page_->OfferIn(base::TimeDelta());
   }
 }
 
@@ -177,19 +212,34 @@ void WebKitPlayerImpl::SetCdm(const base::UnguessableToken& cdm_id) {
 }
 
 void WebKitPlayerImpl::LoadPlaylist(mojo_base::BigBuffer playlist) {
-  std::optional<std::string> checked =
-      on_playlist_ ? CheckPlaylist(base::as_string_view(playlist))
-                   : std::nullopt;
+  std::optional<std::string> checked;
+  if (on_playlist_ && playlist.size() <= kMaxPlaylistBytes) {
+    // A copy: the page's process can still change a buffer that it shares.
+    const std::string text(base::as_string_view(playlist));
+    checked = CheckPlaylist(text, playlist_page_);
+  }
   if (!checked) {
     client_->OnError("a playlist that isn't allowed");
-    if (on_playlist_) {
-      on_playlist_.Run(false);
-    }
+    ReportPlaylistFailed();
     return;
   }
-  Relay(base::DictValue().Set("op", "load").Set(
-      "url", "data:application/vnd.apple.mpegurl;base64," +
-                 base::Base64Encode(*checked)));
+  playlist_url_ = "data:application/vnd.apple.mpegurl;base64," +
+                  base::Base64Encode(*checked);
+  LoadCheckedPlaylist();
+}
+
+void WebKitPlayerImpl::LoadCheckedPlaylist() {
+  if (HasPage() && !playlist_url_.empty()) {
+    Relay(base::DictValue().Set("op", "load").Set(
+        "url", std::exchange(playlist_url_, std::string())));
+  }
+}
+
+void WebKitPlayerImpl::ReportPlaylistFailed() {
+  if (on_playlist_ && !playlist_failed_) {
+    playlist_failed_ = true;
+    on_playlist_.Run(false);
+  }
 }
 
 void WebKitPlayerImpl::OnPageGone() {
@@ -247,6 +297,9 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
       SeekCallback callback = std::move(it->second);
       seeks_.erase(it);
       std::move(callback).Run();
+      // Chromium sets the rate again now, if it was playing.
+      stopped_ = base::TimeTicks::Now();
+      page_->OfferIn(kStaysBusy);
     }
   } else if (op == "encrypted") {
     const std::string* data = message.FindString("data");
@@ -260,6 +313,8 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
     if (on_playlist_) {
       on_playlist_.Run(true);
     }
+    ended_ = true;
+    page_->Offer();
   } else if (op == "error") {
     const std::string* text = message.FindString("message");
     if (!on_playlist_) {
@@ -268,7 +323,7 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
     }
     client_->OnError(text ? *text : "error");
     if (!message.FindBool("network").value_or(false)) {
-      on_playlist_.Run(false);
+      ReportPlaylistFailed();
     }
   }
 }
@@ -361,10 +416,25 @@ void WebKitPlayerImpl::UnmarkEndOfStream() {
 }
 
 void WebKitPlayerImpl::SetRate(double rate) {
+  if (on_playlist_ && page_taken_ && rate > 0) {
+    client_->OnError("another player took the page");
+    return;
+  }
+  if (rate == 0 && rate_ > 0) {
+    stopped_ = base::TimeTicks::Now();
+    page_->OfferIn(kStaysBusy);
+  }
+  rate_ = rate;
   Relay(base::DictValue().Set("op", "rate").Set("rate", rate));
 }
 
 void WebKitPlayerImpl::Seek(base::TimeDelta time, SeekCallback callback) {
+  if (on_playlist_ && page_taken_) {
+    client_->OnError("another player took the page");
+    std::move(callback).Run();
+    return;
+  }
+  ended_ = false;
   int seq = next_seek_++;
   seeks_[seq] = std::move(callback);
   Relay(base::DictValue()

@@ -31,9 +31,17 @@ COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON) bool IsFairPlayEnabled();
 COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
 bool IsSafariSite(const GURL& url);
 
-// Whether `host` is the feature's "test_site".
+// Whether pages at `page` may play an HLS playlist they wrote in the WebKit
+// player: on an https page of a site in the list that has media hosts there, or
+// the test site.
 COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
-bool IsFairPlayTestHost(std::string_view host);
+bool MayPlayPlaylists(const GURL& page);
+
+// Whether such a playlist may have `media` in it: https, on one of the hosts
+// where that site keeps its media. The test site may use itself and the host of
+// the public test streams.
+COMPONENT_EXPORT(COMPASS_WEBKIT_PLAYER_COMMON)
+bool IsPlaylistMedia(const GURL& page, const GURL& media);
 
 inline constexpr char kFairPlayKeySystem[] = "com.apple.fps";
 

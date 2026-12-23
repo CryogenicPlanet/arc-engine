@@ -8,6 +8,7 @@
 
 #include "base/functional/bind.h"
 #include "base/containers/span.h"
+#include "base/files/file_path.h"
 #include "base/hash/sha1.h"
 #include "base/location.h"
 #include "base/task/sequenced_task_runner.h"
@@ -28,6 +29,8 @@
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/network_change_notifier.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace compass::webkit {
 
@@ -52,13 +55,10 @@ WebKitPlayerFactoryImpl::FailedCallback& GetFailedCallback() {
 }
 
 // The WebKit data store a profile's player pages share, by a UUID made from
-// the profile's path; none for Incognito (WebKitPlayerPage::Create()).
-std::optional<std::string> DataStoreIdFor(content::BrowserContext* context) {
-  if (!context || context->IsOffTheRecord()) {
-    return std::nullopt;
-  }
-  std::string hash = base::SHA1HashString(
-      "compass-webkit-player:" + context->GetPath().AsUTF8Unsafe());
+// the profile's path.
+std::string DataStoreIdFor(const base::FilePath& profile_path) {
+  std::string hash = base::SHA1HashString("compass-webkit-player:" +
+                                          profile_path.AsUTF8Unsafe());
   std::string hex =
       base::HexEncode(base::as_byte_span(hash).first(16u));
   // A name-based (version 5) UUID's layout.
@@ -67,6 +67,20 @@ std::optional<std::string> DataStoreIdFor(content::BrowserContext* context) {
   hex[16] = "89AB"[nibble & 3];
   return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) +
          "-" + hex.substr(16, 4) + "-" + hex.substr(20, 12);
+}
+
+// None for Incognito (WebKitPlayerPage::Create()).
+std::optional<std::string> DataStoreIdFor(content::BrowserContext* context) {
+  if (!context || context->IsOffTheRecord()) {
+    return std::nullopt;
+  }
+  return DataStoreIdFor(context->GetPath());
+}
+
+// The address of the document's own site, also for one without an address of its
+// own (about:blank). Empty if it's sandboxed.
+GURL SiteOf(content::RenderFrameHost& render_frame_host) {
+  return render_frame_host.GetLastCommittedOrigin().GetURL();
 }
 
 // In a task of its own: the embedder may put something else in the page's place.
@@ -158,9 +172,12 @@ void WebKitPlayerFactoryImpl::Create(
 // static
 bool WebKitPlayerFactoryImpl::IsWebKitPlayerSiteFor(
     content::RenderFrameHost* render_frame_host) {
+  // Another site's frame in such a page sees Chrome (present_as_user_agent.cc),
+  // and keeps Widevine.
   return IsFairPlayEnabled() &&
          IsSafariSite(render_frame_host->GetOutermostMainFrame()
-                          ->GetLastCommittedURL());
+                          ->GetLastCommittedURL()) &&
+         IsSafariSite(SiteOf(*render_frame_host));
 }
 
 WebKitPlayerFactoryImpl::WebKitPlayerFactoryImpl(
@@ -198,8 +215,13 @@ void WebKitPlayerFactoryImpl::CreatePlayer(
         page = it->second->page();
       }
     }
-  } else if (for_playlist && IsWebKitPlayerSiteFor(&render_frame_host()) &&
-             IsSafariSite(render_frame_host().GetLastCommittedURL())) {
+  } else if (for_playlist) {
+    if (!IsWebKitPlayerSiteFor(&render_frame_host()) ||
+        !MayPlayPlaylists(SiteOf(render_frame_host()))) {
+      // Not a failure to report: Safari's engine is no way around this.
+      std::move(callback).Run(std::nullopt);
+      return;
+    }
     // The document's page, where the CDMs that its keys come from are.
     DocumentCdms* document_cdms =
         DocumentCdms::GetOrCreateForCurrentDocument(&render_frame_host());
@@ -223,7 +245,7 @@ void WebKitPlayerFactoryImpl::CreatePlayer(
                      base::Unretained(this), id),
       base::BindOnce(&WebKitPlayerFactoryImpl::ReportFailed,
                      weak_factory_.GetWeakPtr()),
-      std::move(on_playlist));
+      std::move(on_playlist), SiteOf(render_frame_host()));
   GetExternalLayerRegistry().Register(impl->overlay_plane_id(),
                                       impl->ca_context_id());
   std::move(callback).Run(impl->overlay_plane_id());
@@ -266,6 +288,14 @@ void WebKitPlayerFactoryImpl::CreateCdm(CreateCdmCallback callback) {
 // static
 void WebKitPlayerFactoryImpl::SetFailedCallback(FailedCallback callback) {
   GetFailedCallback() = std::move(callback);
+}
+
+// static
+void WebKitPlayerFactoryImpl::ClearProfileData(
+    const base::FilePath& profile_path,
+    base::Time since,
+    bool all) {
+  WebKitPlayerPage::ClearDataStore(DataStoreIdFor(profile_path), since, all);
 }
 
 void WebKitPlayerFactoryImpl::ReportFailed() {

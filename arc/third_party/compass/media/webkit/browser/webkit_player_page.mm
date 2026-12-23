@@ -14,8 +14,11 @@
 #include <string_view>
 #include <utility>
 
+#include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/logging.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "arc/third_party/compass/media/webkit/browser/webkit_player_page_html.h"
 #include "arc/third_party/compass/ui/external_layer/external_layer_constants.h"
 #include "ui/base/cocoa/remote_layer_api.h"
@@ -353,6 +356,56 @@ void WebKitPlayerPage::Reset() {
   Relay(base::DictValue().Set("op", "reset").Set("generation", ++generation_));
 }
 
+void WebKitPlayerPage::Offer() {
+  if (gone_ || waiting_.empty() || (player_ && player_->IsBusy())) {
+    return;
+  }
+  Client* next = waiting_.front();
+  waiting_.erase(waiting_.begin());
+  next->OnPageFree();
+}
+
+void WebKitPlayerPage::OfferIn(base::TimeDelta delay) {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&WebKitPlayerPage::Offer, weak_factory_.GetWeakPtr()),
+      delay);
+}
+
+// static
+void WebKitPlayerPage::ClearDataStore(const std::string& data_store_id,
+                                      base::Time since,
+                                      bool all) {
+  if (@available(macOS 14.0, *)) {
+    NSUUID* uuid = [[NSUUID alloc]
+        initWithUUIDString:base::SysUTF8ToNSString(data_store_id)];
+    NSDate* date = since.is_null() ? NSDate.distantPast : since.ToNSDate();
+    // Asking for a store makes it.
+    [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(
+                            NSArray<NSUUID*>* identifiers) {
+      if (!uuid || ![identifiers containsObject:uuid]) {
+        return;
+      }
+      // Its data first: WebKit keeps a store that a page still uses.
+      [[WKWebsiteDataStore dataStoreForIdentifier:uuid]
+          removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+              modifiedSince:date
+          completionHandler:^{
+            if (all) {
+              [WKWebsiteDataStore
+                  removeDataStoreForIdentifier:uuid
+                             completionHandler:^(NSError* error) {
+                               if (error) {
+                                 LOG(WARNING) << "WebKit player: an emptied "
+                                                 "data store stays";
+                               }
+                             }];
+            }
+          }];
+    }];
+  }
+}
+
 void WebKitPlayerPage::OnLoaded() {
   Platform& p = *platform_;
   if (loaded_) {
@@ -380,6 +433,11 @@ void WebKitPlayerPage::OnGone() {
   scoped_refptr<WebKitPlayerPage> keep(this);
   if (player_) {
     player_->OnPageGone();
+  }
+  auto waiting = std::move(waiting_);
+  waiting_.clear();
+  for (Client* player : waiting) {
+    player->OnPageGone();
   }
   auto cdms = cdms_;
   for (auto& [id, cdm] : cdms) {
