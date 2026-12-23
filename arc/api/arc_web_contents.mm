@@ -341,24 +341,24 @@ bool NeedsNavigationPolicy(content::NavigationHandle* handle) {
 // right after the person's own click or key press in it.
 class AgentPage final : public content::WebContentsObserver, public content::WebContentsUserData<AgentPage> {
  public:
-  static bool Blocks(content::NavigationHandle* handle) {
-    content::WebContents* contents = handle->GetWebContents();
-    const GURL& url = handle->GetURL();
-    if (ProfileIOData::IsHandledURL(url)) { return false; }
-    // A site can handle mailto: and the like too, which opens no app.
-    if (auto* sites = ProtocolHandlerRegistryFactory::GetForBrowserContext(contents->GetBrowserContext());
-        sites && sites->IsHandledProtocol(url.scheme())) {
+  static bool Blocks(content::WebContents* source, const GURL& url) {
+    AgentPage* page = FromWebContents(source);
+    if (!page || base::TimeTicks::Now() - page->person_acted_ <= blink::kActivationLifespan ||
+        ProfileIOData::IsHandledURL(url)) {
       return false;
     }
+    // A site can handle mailto: and the like too, which opens no app.
+    auto* sites = ProtocolHandlerRegistryFactory::GetForBrowserContext(source->GetBrowserContext());
+    return !sites || !sites->IsHandledProtocol(url.scheme());
+  }
+  static bool Blocks(content::NavigationHandle* handle) {
     // A new page's first address is the opener's doing, and can come before DidOpenRequestedURL.
-    AgentPage* page = nullptr;
     if (const auto& token = handle->GetInitiatorFrameToken()) {
       auto* source = content::WebContents::FromRenderFrameHost(content::RenderFrameHost::FromFrameToken(
           content::GlobalRenderFrameHostToken(handle->GetInitiatorProcessId(), *token)));
-      page = source ? FromWebContents(source) : nullptr;
+      if (source && FromWebContents(source)) { return Blocks(source, handle->GetURL()); }
     }
-    if (!page) { page = FromWebContents(contents); }
-    return page && base::TimeTicks::Now() - page->person_acted_ > blink::kActivationLifespan;
+    return Blocks(handle->GetWebContents(), handle->GetURL());
   }
 
  private:
@@ -1647,6 +1647,8 @@ namespace arc {
 bool HasCoreWebContentsData(content::WebContents* contents) {
   return contents && ArcContentsData::FromWebContents(contents);
 }
+
+bool AgentMayNotOpen(content::WebContents* source, const GURL& url) { return AgentPage::Blocks(source, url); }
 
 bool AppKnowsPage(content::WebContents* contents) {
   auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;
