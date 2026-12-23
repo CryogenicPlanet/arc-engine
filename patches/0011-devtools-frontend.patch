@@ -1,0 +1,62 @@
+diff --git a/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts b/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts
+index 199ae25afc..9c314b8bb8 100644
+--- a/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts
++++ b/third_party/devtools-frontend/src/front_end/panels/emulation/AdvancedApp.ts
+@@ -5,6 +5,7 @@
+ 
+ import type * as Common from '../../core/common/common.js';
+ import * as Host from '../../core/host/host.js';
++import * as Root from '../../core/root/root.js';
+ import type * as Foundation from '../../foundation/foundation.js';
+ import * as UI from '../../ui/legacy/legacy.js';
+ import * as ThemeSupport from '../../ui/legacy/theme_support/theme_support.js';
+@@ -14,6 +15,12 @@ import {type Bounds, Events, InspectedPagePlaceholder} from './InspectedPagePlac
+ 
+ let appInstance: AdvancedApp|null = null;
+ 
++/**
++ * ArcMod: whether Arc's app shows the page, DevTools and the toolbox as separate views. Then docked DevTools has no part
++ * of the page's area to leave free, and device mode is in the toolbox in every dock state.
++ */
++const placedByApp = (): boolean => Boolean(Root.Runtime.Runtime.queryParam('placed_by_app'));
++
+ export class AdvancedApp implements UI.App.App {
+   private rootSplitWidget!: UI.SplitWidget.SplitWidget;
+   private deviceModeView!: DeviceModeView;
+@@ -75,7 +82,7 @@ export class AdvancedApp implements UI.App.App {
+   }
+ 
+   private openToolboxWindow(event: Common.EventTarget.EventTargetEvent<UI.DockController.ChangeEvent>): void {
+-    if (event.data.to !== UI.DockController.DockState.UNDOCKED) {
++    if (event.data.to !== UI.DockController.DockState.UNDOCKED && !placedByApp()) {
+       return;
+     }
+ 
+@@ -125,7 +132,7 @@ export class AdvancedApp implements UI.App.App {
+     if (toDockSide === undefined) {
+       throw new Error('Got onDockSideChange event with unexpected undefined for dockSide()');
+     }
+-    if (toDockSide === UI.DockController.DockState.UNDOCKED) {
++    if (toDockSide === UI.DockController.DockState.UNDOCKED || placedByApp()) {
+       this.updateForUndocked();
+     } else if (this.toolboxRootView && event && event.data.from === UI.DockController.DockState.UNDOCKED) {
+       // Don't update yet for smooth transition.
+@@ -140,7 +147,7 @@ export class AdvancedApp implements UI.App.App {
+     if (!this.changingDockSide) {
+       return;
+     }
+-    if (event.data.from && event.data.from === UI.DockController.DockState.UNDOCKED) {
++    if (event.data.from && event.data.from === UI.DockController.DockState.UNDOCKED && !placedByApp()) {
+       this.updateForDocked(event.data.to);
+     }
+     this.changingDockSide = false;
+@@ -169,7 +176,8 @@ export class AdvancedApp implements UI.App.App {
+   }
+ 
+   private isDocked(): boolean {
+-    return UI.DockController.DockController.instance().dockSide() !== UI.DockController.DockState.UNDOCKED;
++    return !placedByApp() &&
++        UI.DockController.DockController.instance().dockSide() !== UI.DockController.DockState.UNDOCKED;
+   }
+ 
+   private onSetInspectedPageBounds(event: Common.EventTarget.EventTargetEvent<Bounds>): void {

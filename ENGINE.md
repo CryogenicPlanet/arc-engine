@@ -64,9 +64,14 @@ All releases are at `https://releases.arc.net/release/Arc-<ver>-<build>.zip`. Ve
   reported Chromium 156.0.8078.48 (§5.1).
 - **Tab views:** the app adds each tab's `nativeView` to its own view hierarchy and shows a selected tab only
   once `isReadyToDisplay` is YES (`WebContentViewController` covers it with a placeholder until then, or
-  until a timeout). Arc's engine returns its own `WebContentsHostView`. Ours returns Chromium's
+  until a timeout). Arc's engine returns its own `WebContentsHostView`, and so does ours, around Chromium's
   `WebContentsViewCocoa`, which Chromium hides for contents created hidden, such as background tabs, so
   `nativeView` unhides it (`background-tab-select`).
+- **DevTools** (seen live 2026-12-22): the app puts DevTools beside the page or in a window of its own, where
+  `webContentsDevTools:displayAs:` says. DevTools' toolbox page (`device_mode_emulation_frame.html`), where it draws
+  device mode, is the engine's: it lies under the page in the page's `WebContentsHostView` for as long as DevTools is
+  open, docked or not, and the page is placed on it. The app isn't told. Chrome's frontend expects to surround the page
+  when it's docked, so Arc changed it (`AdvancedApp.ts`) to fill only its own view; `patches/0011-*` does the same.
 
 **Composition** (`results/arccore-vs-chromium-156.md`, `results/arc-files-1.170.0.txt`):
 - 7,823 source paths are compiled into the engine (only files that log or assert are visible):
@@ -183,7 +188,8 @@ new files from `patches/MANIFEST`, or `regen-patches.sh` reports them as unassig
 
 
 1. Ensure `chromium/src` matches `patches/*.patch` (`arc/tools/locked.sh arc/tools/regen-patches.sh`
-   produces no diff), then reset `chromium/src` back to stock `HEAD` and remove the newly-added patch
+   produces no diff), then reset `chromium/src` back to stock `HEAD` (and
+   `third_party/devtools-frontend/src`, a Git repository of its own) and remove the newly-added patch
    files (`chrome/browser/arcmod/arcmod_hooks.h`, `content/public/browser/host_app_hooks.h`,
    `third_party/blink/public/web/arc_renderer_policies.h`), keeping `chromium/src/arc` and `out/`.
 2. **Shallow fetch pitfall:** running `gclient sync --revision src@refs/tags/<ver> --no-history` on an
