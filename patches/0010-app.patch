@@ -289,6 +289,23 @@ index c845ef3303..ae8b5598c2 100644
    static crash_reporter::CrashKeyString<1024> active_url("url-chunk");
    active_url.Set(url.possibly_invalid_spec());
  
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+index 76fae29e58..231629309d 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -829,7 +829,11 @@ StartupBrowserCreatorImpl::DetermineBrowserOpenBehavior(
+     return BrowserOpenBehavior::NEW;
+   }
+ 
+-  if (pref.ShouldRestoreLastSession()) {
++  // ArcMod: as in SessionService::RestoreIfNecessary, Arc's app restores its
++  // own tabs.
++  if (pref.ShouldRestoreLastSession() &&
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "arcmod-session-restoration-policy")) {
+     // Don't perform a session restore on a post-crash launch, as this could
+     // cause a crash loop.
+     if (!(options & IS_POST_CRASH_LAUNCH)) {
 diff --git a/components/bookmarks/browser/bookmark_model.cc b/components/bookmarks/browser/bookmark_model.cc
 index e1e25ba222..bc4125cf8f 100644
 --- a/components/bookmarks/browser/bookmark_model.cc
