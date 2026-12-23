@@ -135,6 +135,9 @@ bool WebKitUrlDemuxer::IsSeekable() const {
 }
 
 void WebKitUrlDemuxer::Stop() {
+  // The host is gone after this, and the demuxer lives on for a moment.
+  host_ = nullptr;
+  weak_factory_.InvalidateWeakPtrs();
   if (init_cb_) {
     std::move(init_cb_).Run(media::PIPELINE_ERROR_ABORT);
   }
@@ -177,8 +180,8 @@ bool WebKitUrlDemuxer::RequiresEmbedderRenderer() const {
 }
 
 void WebKitUrlDemuxer::OnPlayerState(const mojom::WebKitPlayerState& state) {
-  if (std::isnan(state.duration)) {
-    return;  // No metadata yet.
+  if (!host_ || std::isnan(state.duration)) {
+    return;  // Stopped, or no metadata yet.
   }
   if (init_cb_ && state.natural_size.IsEmpty() && !state.have_enough) {
     // WebKit has the duration before the video's size (a moment later, from

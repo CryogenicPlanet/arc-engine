@@ -11,6 +11,8 @@
 #include <string>
 #include <string_view>
 
+class GURL;
+
 namespace compass::webkit {
 
 // The longest audiobooks need about half of it.
@@ -20,11 +22,11 @@ inline constexpr size_t kMaxPlaylistBytes = 4 * 1024 * 1024;
 // what the page may load. Written again from its parts, or null if it's too
 // long or has anything but:
 //  - tags that FairPlay playlists for video on demand are made of;
-//  - media on public https hosts (names that lead to a local address can't be
-//    told apart here);
+//  - media that `page`'s site may have there (IsPlaylistMedia());
 //  - FairPlay's own keys (skd:);
 //  - in a playlist of variants, the variants as data: URLs, checked the same.
-std::optional<std::string> CheckPlaylist(std::string_view playlist);
+std::optional<std::string> CheckPlaylist(std::string_view playlist,
+                                         const GURL& page);
 
 }  // namespace compass::webkit
 

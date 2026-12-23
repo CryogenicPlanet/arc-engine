@@ -13,6 +13,8 @@ What ArcMod changed:
 - HLS plays in WebKit only from a playlist that the page wrote itself, never from an address, and the browser process checks
   it first (`webkit_playlist.h`). Audio tracks can't be picked.
 - Redirects between a listed site and another start over, so each site sees one identity from its first request.
+- A playlist's player waits while another one in the page plays. Clearing browsing data, and deleting a profile, clear
+  what the player keeps in WebKit.
 - Logs name each step and never include license messages.
 
 Chromium's side is in `patches/0020-fairplay-layer.patch`, `patches/0021-fairplay-media.patch` and `patches/0005-arcmod-renderer-agent.patch`.

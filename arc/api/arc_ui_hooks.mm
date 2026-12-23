@@ -1,6 +1,7 @@
 // Copyright 2026 ArcMod. Chrome invokes these only for --arcmod-host-app.
 #include "arc/browser/ui_hooks.h"
 #include "arc/browser/ui_notifications.h"
+#include "arc/third_party/compass/media/webkit/browser/webkit_player_factory_impl.h"
 
 #import "arc/api/arc_internal.h"
 #import "arc/browser/ui_values.h"
@@ -135,6 +136,10 @@ void BrowsingDataCleared(base::WeakPtr<Profile> profile, base::DictValue record)
                       @"cache" : @(record.FindBool("cache").value_or(false)),
                       @"since" : since->is_null() ? NSDate.distantPast : since->ToNSDate(),
                     }];
+    // The hidden pages that play FairPlay in the tab keep a store of their own.
+    if (record.FindBool("site_data").value_or(false)) {
+      compass::webkit::WebKitPlayerFactoryImpl::ClearProfileData(profile->GetPath(), *since, /*all=*/false);
+    }
   }
   if (!profile) {
     return;

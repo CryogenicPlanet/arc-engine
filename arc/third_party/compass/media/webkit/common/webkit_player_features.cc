@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/containers/span.h"
 #include "base/mac/mac_util.h"
 #include "base/metrics/field_trial_params.h"
 #include "url/gurl.h"
@@ -18,19 +19,56 @@ BASE_FEATURE(kArcFairPlay, base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
 
-constexpr std::string_view kSafariSites[] = {
-    "netflix.com",
-    "spotify.com",
+// Spotify's server names the address of each track, so its player's code has no
+// full list of hosts. These are the domains it uses for media.
+constexpr std::string_view kSpotifyMedia[] = {
+    "scdn.co",   "spotifycdn.com", "spotifycdn.net",
+    "pscdn.co", "spotify.com",
 };
+// Its hosts at a CDN that others use too: these ends of a name are Spotify's.
+constexpr std::string_view kSpotifyMediaEnds[] = {
+    "-spotify-com.akamaized.net",
+};
+
+struct SafariSite {
+  std::string_view domain;
+  // Where the media of the playlists that it writes may be; none for a site that
+  // doesn't write any.
+  base::span<const std::string_view> media;
+  base::span<const std::string_view> media_ends;
+};
+constexpr SafariSite kSafariSites[] = {
+    {"netflix.com", {}, {}},
+    {"spotify.com", kSpotifyMedia, kSpotifyMediaEnds},
+};
+
+// Where the test site's protected streams are.
+constexpr std::string_view kTestMedia = "axprod.net";
 
 BASE_FEATURE_PARAM(std::string, kTestSite, &kArcFairPlay, "test_site", "");
 
-}  // namespace
-
-bool IsFairPlayTestHost(std::string_view host) {
+bool IsTestHost(std::string_view host) {
   const std::string test_site = kTestSite.Get();
   return !test_site.empty() && host == test_site;
 }
+
+// `host` is `domain` or under it.
+bool IsUnder(std::string_view host, std::string_view domain) {
+  return host == domain ||
+         (host.ends_with(domain) && host.size() > domain.size() &&
+          host[host.size() - domain.size() - 1] == '.');
+}
+
+const SafariSite* FindSite(std::string_view host) {
+  for (const SafariSite& site : kSafariSites) {
+    if (IsUnder(host, site.domain)) {
+      return &site;
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
 
 bool IsFairPlayEnabled() {
   // macOS 14 or later: FairPlay's device identity is kept in a WebKit data
@@ -44,15 +82,41 @@ bool IsSafariSite(const GURL& url) {
   if (!url.SchemeIsHTTPOrHTTPS()) {
     return false;
   }
-  std::string_view host = url.host();
-  if (IsFairPlayTestHost(host)) {
-    return true;
-  }
   // http too: http://netflix.com redirects to https, and that first request
   // already says which browser this is.
-  for (std::string_view site : kSafariSites) {
-    if (host == site || (host.ends_with(site) && host.size() > site.size() &&
-                         host[host.size() - site.size() - 1] == '.')) {
+  return IsTestHost(url.host()) || FindSite(url.host());
+}
+
+bool MayPlayPlaylists(const GURL& page) {
+  if (page.SchemeIsHTTPOrHTTPS() && IsTestHost(page.host())) {
+    return true;
+  }
+  const SafariSite* site =
+      page.SchemeIs(url::kHttpsScheme) ? FindSite(page.host()) : nullptr;
+  return site && !site->media.empty();
+}
+
+bool IsPlaylistMedia(const GURL& page, const GURL& media) {
+  if (!media.is_valid() || media.has_username() || media.has_password() ||
+      !MayPlayPlaylists(page)) {
+    return false;
+  }
+  if (IsTestHost(page.host())) {
+    return (media.SchemeIsHTTPOrHTTPS() && IsTestHost(media.host())) ||
+           (media.SchemeIs(url::kHttpsScheme) &&
+            IsUnder(media.host(), kTestMedia));
+  }
+  if (!media.SchemeIs(url::kHttpsScheme) || media.EffectiveIntPort() != 443) {
+    return false;
+  }
+  const SafariSite* site = FindSite(page.host());
+  for (std::string_view domain : site->media) {
+    if (IsUnder(media.host(), domain)) {
+      return true;
+    }
+  }
+  for (std::string_view end : site->media_ends) {
+    if (media.host().ends_with(end)) {
       return true;
     }
   }

@@ -17,6 +17,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "base/values.h"
 
 namespace compass::webkit {
@@ -36,6 +37,11 @@ class WebKitPlayerPage : public base::RefCounted<WebKitPlayerPage> {
                                const base::DictValue& message) = 0;
     // WebKit's web content process ended: the page is gone for good.
     virtual void OnPageGone() = 0;
+    // For players. Whether one plays: a playlist's player waits for it. A newer
+    // player took the page from this one. The page is there for one that waits.
+    virtual bool IsBusy() const { return false; }
+    virtual void OnPageTaken() {}
+    virtual void OnPageFree() {}
 
    protected:
     virtual ~Client() = default;
@@ -50,6 +56,12 @@ class WebKitPlayerPage : public base::RefCounted<WebKitPlayerPage> {
   static scoped_refptr<WebKitPlayerPage> Create(
       const std::optional<std::string>& data_store_id);
 
+  // Deletes what the data store under that id has since `since`, if there is
+  // one; with `all`, the store too.
+  static void ClearDataStore(const std::string& data_store_id,
+                             base::Time since,
+                             bool all);
+
   WebKitPlayerPage(const WebKitPlayerPage&) = delete;
   WebKitPlayerPage& operator=(const WebKitPlayerPage&) = delete;
 
@@ -58,6 +70,13 @@ class WebKitPlayerPage : public base::RefCounted<WebKitPlayerPage> {
 
   void set_player(Client* player) { player_ = player; }
   Client* player() const { return player_; }
+  // A player that waits until the page's player isn't busy.
+  void Wait(Client* player) { waiting_.push_back(player); }
+  void StopWaiting(Client* player) { std::erase(waiting_, player); }
+  // Gives the page to the next that waits, if it can: now, or in `delay`.
+  void Offer();
+  void OfferIn(base::TimeDelta delay);
+
   // `id` is the CDM's id as its messages carry it.
   void AddCdm(const std::string& id, Client* cdm) { cdms_[id] = cdm; }
   void RemoveCdm(const std::string& id) { cdms_.erase(id); }
@@ -95,6 +114,7 @@ class WebKitPlayerPage : public base::RefCounted<WebKitPlayerPage> {
 
   std::unique_ptr<Platform> platform_;
   raw_ptr<Client> player_ = nullptr;
+  std::vector<raw_ptr<Client>> waiting_;
   std::map<std::string, raw_ptr<Client>> cdms_;
   int generation_ = 0;
   bool loaded_ = false;

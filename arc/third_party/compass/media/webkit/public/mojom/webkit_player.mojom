@@ -83,7 +83,7 @@ interface WebKitPlayer {
 
   // For a player made with `for_playlist`: the element plays this HLS playlist,
   // which the page wrote itself, instead of a MediaSource. The browser refuses
-  // one that could load anything but media from the network
+  // one with anything but media on the hosts where the site keeps its media
   // (webkit_playlist.h). Its key requests come back as OnEncrypted().
   LoadPlaylist(mojo_base.mojom.BigBuffer playlist);
 };

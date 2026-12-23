@@ -15,6 +15,11 @@
 #include "arc/third_party/compass/media/webkit/public/mojom/webkit_player.mojom.h"
 #include "content/public/browser/document_service.h"
 
+namespace base {
+class FilePath;
+class Time;
+}  // namespace base
+
 namespace content {
 class RenderFrameHost;
 class WebContents;
@@ -37,7 +42,8 @@ class WebKitPlayerFactoryImpl
                      mojo::PendingReceiver<mojom::WebKitPlayerFactory> receiver);
 
   // Whether `render_frame_host`'s protected video plays in the WebKit
-  // player: FairPlay is on and its top-level page is a WebKit player site.
+  // player: FairPlay is on and both its site and its top-level page's
+  // are WebKit player sites.
   static bool IsWebKitPlayerSiteFor(
       content::RenderFrameHost* render_frame_host);
 
@@ -49,6 +55,12 @@ class WebKitPlayerFactoryImpl
       base::RepeatingCallback<void(content::WebContents* web_contents,
                                    bool unsure)>;
   static void SetFailedCallback(FailedCallback callback);
+
+  // Deletes what the profile's player pages keep in WebKit since `since`; with
+  // `all`, their data store too, for a profile that's being deleted.
+  static void ClearProfileData(const base::FilePath& profile_path,
+                               base::Time since,
+                               bool all);
 
   // Through base::MakeSelfDeleting() (Create()).
   WebKitPlayerFactoryImpl(
