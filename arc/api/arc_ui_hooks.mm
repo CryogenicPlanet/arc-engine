@@ -112,6 +112,9 @@ base::OnceClosure BrowsingDataWillBeCleared(Profile* profile, bool site_data, bo
   return base::BindOnce(&BrowsingDataCleared, profile->GetWeakPtr(), std::move(record));
 }
 
+// The app then deletes everything in Safari's engine from "since" on. So if someone signs in there after deleting the
+// data, and the app hears of the deletion only at a later launch, that newer sign-in goes too. We accept this: it takes
+// a quit before Chromium is done, and keeping data that someone deleted would be worse.
 void TellOfUnfinishedClearing(base::WeakPtr<Profile> profile) {
   if (!profile) {
     return;
