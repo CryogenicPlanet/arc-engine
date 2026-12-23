@@ -65,22 +65,6 @@ static NSUInteger DevToolsDisplayMode(devtools::DockSide side) {
   }
   return 0;
 }
-
-static void PostDevToolsDisplay(WebextrasDevToolsDelegateBridge* bridge,
-                               base::WeakPtr<content::WebContents> native_lifetime,
-                               NSUInteger mode) {
-  if (!bridge) { return; }
-  // This owner-WebContents anchor approximates the native Impl guard. It is
-  // deliberately independent of frontend identity, navigation and close state.
-  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(^{
-    if (!native_lifetime) { return; }
-    id<WebExtrasDevToolsDelegate> delegate = bridge.delegate;
-    ArcWebContentsDevTools* owner = bridge.owner;
-    if ([delegate respondsToSelector:@selector(webContentsDevTools:displayAs:)]) {
-      [delegate webContentsDevTools:owner displayAs:mode];
-    }
-  }));
-}
 // END WEBEXTRAS_DEVTOOLS_DISPLAY
 
 // What the frontend's button for picking an element, or for a screenshot of an area, turned on. 0 is off.
@@ -337,6 +321,16 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
     _registeredDelegateBridge = _delegateBridge;
   }
   _delegateBridge.delegate = delegate;
+  // A tab that an extension moves to another window gets a new service there. DevTools is still attached to its page, and
+  // could stop it at a breakpoint without anyone seeing why, so the app hears where to show it.
+  content::WebContents* contents = [_owner webContents];
+  if (_shown || !contents || !DevToolsWindow::GetInTabWebContents(contents, nullptr)) { return; }
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](base::WeakPtr<content::WebContents> page) {
+        if (page && DevToolsWindow::GetInTabWebContents(page.get(), nullptr)) {
+          DevToolsWindow::OpenDevToolsWindow(page.get(), DevToolsToggleAction::Show(), DevToolsOpenedByAction::kUnknown);
+        }
+      }, contents->GetWeakPtr()));
 }
 - (ArcWebContents*)webContents {
   return _frontend ? [ArcWebContents wrapperForWebContents:_frontend.get()] : nil;
@@ -371,9 +365,18 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   [_panelQueries removeAllObjects];
   for (ProtocolNotification callback in queries) { QueryPanel(frontend, callback); }
   if (placed) { return; }
-  auto* contents = [_owner webContents];
-  PostDevToolsDisplay(_registeredDelegateBridge,
-      contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>(), mode);
+  content::WebContents* contents = [_owner webContents];
+  if (!contents) { return; }
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](WebextrasDevToolsDelegateBridge* bridge, base::WeakPtr<content::WebContents> page, NSUInteger mode) {
+        id<WebExtrasDevToolsDelegate> delegate = page ? bridge.delegate : nil;
+        ArcWebContentsDevTools* owner = bridge.owner;
+        // Not after DevTools closed or moved on: the app would show it, or put it back.
+        if (owner && owner->_shown && owner->_displayMode == mode &&
+            [delegate respondsToSelector:@selector(webContentsDevTools:displayAs:)]) {
+          [delegate webContentsDevTools:owner displayAs:mode];
+        }
+      }, _registeredDelegateBridge, contents->GetWeakPtr(), mode));
 }
 - (void)frontendNeedsFocus {
   content::WebContents* contents = [_owner webContents];
@@ -382,7 +385,7 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
       [](WebextrasDevToolsDelegateBridge* bridge, base::WeakPtr<content::WebContents> page) {
         id<WebExtrasDevToolsDelegate> delegate = page ? bridge.delegate : nil;
         ArcWebContentsDevTools* owner = bridge.owner;
-        if (owner && [delegate respondsToSelector:@selector(webContentsDevToolsNeedsFocus:)]) {
+        if (owner && owner->_shown && [delegate respondsToSelector:@selector(webContentsDevToolsNeedsFocus:)]) {
           [delegate webContentsDevToolsNeedsFocus:owner];
         }
       }, _registeredDelegateBridge, contents->GetWeakPtr()));
