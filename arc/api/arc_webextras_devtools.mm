@@ -65,22 +65,6 @@ static NSUInteger DevToolsDisplayMode(devtools::DockSide side) {
   }
   return 0;
 }
-
-static void PostDevToolsDisplay(WebextrasDevToolsDelegateBridge* bridge,
-                               base::WeakPtr<content::WebContents> native_lifetime,
-                               NSUInteger mode) {
-  if (!bridge) { return; }
-  // This owner-WebContents anchor approximates the native Impl guard. It is
-  // deliberately independent of frontend identity, navigation and close state.
-  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(^{
-    if (!native_lifetime) { return; }
-    id<WebExtrasDevToolsDelegate> delegate = bridge.delegate;
-    ArcWebContentsDevTools* owner = bridge.owner;
-    if ([delegate respondsToSelector:@selector(webContentsDevTools:displayAs:)]) {
-      [delegate webContentsDevTools:owner displayAs:mode];
-    }
-  }));
-}
 // END WEBEXTRAS_DEVTOOLS_DISPLAY
 
 // What the frontend's button for picking an element, or for a screenshot of an area, turned on. 0 is off.
@@ -106,13 +90,16 @@ constexpr size_t kMaximumProtocolBytes = 8 * 1024 * 1024;
 constinit int g_nextSubscription = 0;
 constinit int g_nextCommand = 0;
 constinit char kDevToolsBindingKey = 0;
+// On a DevTools frontend: the service of the page it inspects. Apart from the key above, because Arc's app also asks for
+// the frontend's own service, when it puts DevTools in a window.
+constinit char kDevToolsInspectedKey = 0;
 class DevToolsBinding final : public base::SupportsUserData::Data {
  public:
   explicit DevToolsBinding(id value) : owner(value) {}
   __weak id owner;
 };
-id ToolsForContents(content::WebContents* contents) {
-  auto* binding = contents ? static_cast<DevToolsBinding*>(contents->GetUserData(&kDevToolsBindingKey)) : nullptr;
+id ToolsForContents(content::WebContents* contents, const void* key = &kDevToolsBindingKey) {
+  auto* binding = contents ? static_cast<DevToolsBinding*>(contents->GetUserData(key)) : nullptr;
   return binding ? binding->owner : nil;
 }
 NSError* DevToolsError(NSInteger code, NSString* text) {
@@ -258,6 +245,7 @@ ARC_EXPORT @interface ArcWebContentsDevTools : NSObject {
   NSString* _requestedPanel;
   BOOL _opening;
   BOOL _shown;
+  NSUInteger _displayMode;
   NSUInteger _inspectMode;
 }
 - (instancetype)initWithArcWebContents:(ArcWebContents*)owner;
@@ -319,7 +307,7 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
         [](content::WebContents* inspected) { [ToolsForContents(inspected) frontendNeedsFocus]; });
     arcmod::GetDevToolsInspectModeHook() = base::BindRepeating(
         [](content::WebContents* frontend, const std::string& command) {
-          [ToolsForContents(frontend) didChangeInspectMode:DevToolsInspectMode(command)];
+          [ToolsForContents(frontend, &kDevToolsInspectedKey) didChangeInspectMode:DevToolsInspectMode(command)];
         });
   }
   return self;
@@ -333,6 +321,16 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
     _registeredDelegateBridge = _delegateBridge;
   }
   _delegateBridge.delegate = delegate;
+  // A tab that an extension moves to another window gets a new service there. DevTools is still attached to its page, and
+  // could stop it at a breakpoint without anyone seeing why, so the app hears where to show it.
+  content::WebContents* contents = [_owner webContents];
+  if (_shown || !contents || !DevToolsWindow::GetInTabWebContents(contents, nullptr)) { return; }
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](base::WeakPtr<content::WebContents> page) {
+        if (page && DevToolsWindow::GetInTabWebContents(page.get(), nullptr)) {
+          DevToolsWindow::OpenDevToolsWindow(page.get(), DevToolsToggleAction::Show(), DevToolsOpenedByAction::kUnknown);
+        }
+      }, contents->GetWeakPtr()));
 }
 - (ArcWebContents*)webContents {
   return _frontend ? [ArcWebContents wrapperForWebContents:_frontend.get()] : nil;
@@ -346,12 +344,15 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
 - (void)didCreateToolbox:(content::WebContents*)toolbox { _toolbox = toolbox->GetWeakPtr(); }
 - (void)didShowFrontend:(content::WebContents*)frontend side:(devtools::DockSide)side {
   const NSUInteger mode = DevToolsDisplayMode(side);
+  // Chromium also shows DevTools again to inspect another element. Arc's engine tells the app only about a new place
+  // (recorded 2026-12-22).
+  const BOOL placed = _shown && _frontend.get() == frontend && _displayMode == mode;
+  _displayMode = mode;
   _opening = NO;
   _shown = YES;
-  // Not again when DevTools moves to another side: DevTools opened on this frontend may have its own service by now.
   if (_frontend.get() != frontend) {
     _frontend = frontend->GetWeakPtr();
-    frontend->SetUserData(&kDevToolsBindingKey, std::make_unique<DevToolsBinding>(self));
+    frontend->SetUserData(&kDevToolsInspectedKey, std::make_unique<DevToolsBinding>(self));
     _frontendObserver = std::make_unique<FrontendObserver>(frontend, self);
   }
   if (_requestedPanel) {
@@ -363,9 +364,19 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   NSArray* queries = [_panelQueries copy];
   [_panelQueries removeAllObjects];
   for (ProtocolNotification callback in queries) { QueryPanel(frontend, callback); }
-  auto* contents = [_owner webContents];
-  PostDevToolsDisplay(_registeredDelegateBridge,
-      contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>(), mode);
+  if (placed) { return; }
+  content::WebContents* contents = [_owner webContents];
+  if (!contents) { return; }
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(
+      [](WebextrasDevToolsDelegateBridge* bridge, base::WeakPtr<content::WebContents> page, NSUInteger mode) {
+        id<WebExtrasDevToolsDelegate> delegate = page ? bridge.delegate : nil;
+        ArcWebContentsDevTools* owner = bridge.owner;
+        // Not after DevTools closed or moved on: the app would show it, or put it back.
+        if (owner && owner->_shown && owner->_displayMode == mode &&
+            [delegate respondsToSelector:@selector(webContentsDevTools:displayAs:)]) {
+          [delegate webContentsDevTools:owner displayAs:mode];
+        }
+      }, _registeredDelegateBridge, contents->GetWeakPtr(), mode));
 }
 - (void)frontendNeedsFocus {
   content::WebContents* contents = [_owner webContents];
@@ -374,7 +385,7 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
       [](WebextrasDevToolsDelegateBridge* bridge, base::WeakPtr<content::WebContents> page) {
         id<WebExtrasDevToolsDelegate> delegate = page ? bridge.delegate : nil;
         ArcWebContentsDevTools* owner = bridge.owner;
-        if (owner && [delegate respondsToSelector:@selector(webContentsDevToolsNeedsFocus:)]) {
+        if (owner && owner->_shown && [delegate respondsToSelector:@selector(webContentsDevToolsNeedsFocus:)]) {
           [delegate webContentsDevToolsNeedsFocus:owner];
         }
       }, _registeredDelegateBridge, contents->GetWeakPtr()));

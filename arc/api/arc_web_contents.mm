@@ -219,7 +219,6 @@ ARC_EXPORT @interface WebContentsHostView : NSView
 - (void)hostPageView:(NSView*)view;
 - (void)fitPage;
 - (void)showToolbox:(NSView*)view;
-- (void)takeToolboxFrom:(WebContentsHostView*)host;
 - (void)placePageInToolbox:(CGRect)place;
 @end
 
@@ -364,6 +363,15 @@ class AgentPage final : public content::WebContentsObserver, public content::Web
     return Blocks(handle->GetWebContents(), handle->GetURL());
   }
 
+  // Only a new page: a link can also end up in a tab the person already had. The person's own click counts in the new
+  // page too, because a meeting link often opens a tab that starts the app.
+  static void MarkOpened(content::WebContents* source, content::WebContents* opened) {
+    AgentPage* page = FromWebContents(source);
+    if (!page || source == opened || !opened->GetController().IsInitialNavigation()) { return; }
+    CreateForWebContents(opened);
+    FromWebContents(opened)->person_acted_ = page->person_acted_;
+  }
+
  private:
   friend content::WebContentsUserData<AgentPage>;
   explicit AgentPage(content::WebContents* contents)
@@ -376,7 +384,7 @@ class AgentPage final : public content::WebContentsObserver, public content::Web
   }
   void DidOpenRequestedURL(content::WebContents* opened, content::RenderFrameHost*, const GURL&,
                            const content::Referrer&, WindowOpenDisposition, ui::PageTransition, bool, bool) override {
-    CreateForWebContents(opened);
+    MarkOpened(web_contents(), opened);
   }
   base::TimeTicks person_acted_;
   WEB_CONTENTS_USER_DATA_KEY_DECL();
@@ -411,29 +419,6 @@ class CoreNavigationPolicyThrottle final : public content::NavigationThrottle {
     return AgentPage::Blocks(navigation_handle()) ? CANCEL_AND_IGNORE : PROCEED;
   }
 };
-
-void ForwardNavigationState(content::WebContents*, content::InvalidateTypes);
-void ForwardTargetURL(content::WebContents*, const GURL&);
-
-void InstallNavigationPolicyHook() {
-  content::GetHostNavigationStateCallback() = base::BindRepeating(&ForwardNavigationState);
-  content::GetHostTargetURLCallback() = base::BindRepeating(&ForwardTargetURL);
-  arcmod::GetNavigationThrottleHook() = base::BindRepeating(
-      [](content::NavigationThrottleRegistry& registry) {
-        registry.AddThrottle(std::make_unique<CoreNavigationPolicyThrottle>(registry));
-        compass::webkit::MaybeAddPresentAsThrottle(registry);
-      });
-  arcmod::GetAgentTabCreatedHook() =
-      base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
-  // ArcMod's app side shows the site in Safari's engine instead, as for a refused license.
-  compass::webkit::WebKitPlayerFactoryImpl::SetFailedCallback(
-      base::BindRepeating([](content::WebContents* contents, bool unsure) {
-        [NSNotificationCenter.defaultCenter
-            postNotificationName:@"ArcModProtectedMediaFailed"
-                          object:[ArcWebContents wrapperForWebContents:contents]
-                        userInfo:@{@"keySystem" : @(compass::webkit::kFairPlayKeySystem), @"gaveUp" : @(unsure)}];
-      }));
-}
 
 class ArcContentsObserver : public content::WebContentsObserver,
                             public blocked_content::UrlListManager::Observer,
@@ -974,6 +959,18 @@ void PostToUIDelegate(content::WebContents* contents, void (^deliver)(ArcWebCont
     if (owner && bridge.delegate) { deliver(owner, bridge.delegate); }
   });
 }
+
+// DevTools' toolbox page, kept with the page it belongs to. Chromium creates it once, and a page that an extension moves
+// to another window gets a new wrapper there, with a new view.
+constinit char kDevToolsToolboxKey = 0;
+struct DevToolsToolbox final : public base::SupportsUserData::Data {
+  base::WeakPtr<content::WebContents> page;
+  gfx::Rect place;
+};
+DevToolsToolbox* ToolboxOf(content::WebContents* contents) {
+  auto* toolbox = contents ? static_cast<DevToolsToolbox*>(contents->GetUserData(&kDevToolsToolboxKey)) : nullptr;
+  return toolbox && toolbox->page ? toolbox : nullptr;
+}
 }  // namespace
 
 namespace arc {
@@ -1007,11 +1004,15 @@ void DidCopyLinkToHighlight(content::WebContents* contents, const std::string& l
 // DevTools' toolbox page, under the inspected page for as long as it exists. As in Arc's engine, the app doesn't hear
 // about it: both are in the view it shows for the page (seen live 2026-12-22).
 void ShowDevToolsToolbox(content::WebContents* contents, content::WebContents* toolbox) {
+  auto shown = std::make_unique<DevToolsToolbox>();
+  shown->page = toolbox->GetWeakPtr();
+  contents->SetUserData(&kDevToolsToolboxKey, std::move(shown));
   [[ExistingWrapper(contents) hostView] showToolbox:toolbox->GetNativeView().GetNativeNSView()];
 }
 
 // Where the inspected page goes on the toolbox page: all of it, or the screen of the device it emulates.
 void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect& bounds) {
+  if (auto* shown = ToolboxOf(contents)) { shown->place = bounds; }
   [[ExistingWrapper(contents) hostView] placePageInToolbox:bounds.ToCGRect()];
 }
 }  // namespace arc
@@ -1032,11 +1033,6 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
 }
 - (void)hostPageView:(NSView*)view {
   if (view && view.superview != self) {
-    // A page that an extension moves to another window gets a new wrapper, and so a new host. DevTools' toolbox page has
-    // to come along, because Chromium creates it only once.
-    if ([view.superview isKindOfClass:WebContentsHostView.class]) {
-      [self takeToolboxFrom:static_cast<WebContentsHostView*>(view.superview)];
-    }
     _pageView = view;
     [self fitPage];
     [self addSubview:view];
@@ -1059,13 +1055,6 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [self addSubview:view positioned:NSWindowBelow relativeTo:nil];
   [self fitPage];
-}
-- (void)takeToolboxFrom:(WebContentsHostView*)host {
-  NSView* toolbox = host->_toolbox;
-  if (!toolbox) { return; }
-  const CGRect place = host->_placeInToolbox;
-  [self showToolbox:toolbox];
-  _placeInToolbox = place;
 }
 - (void)placePageInToolbox:(CGRect)place {
   // A page that fills the toolbox keeps filling it while the window changes size, and doesn't wait for DevTools to follow.
@@ -1327,7 +1316,6 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   if ((self = [super init])) {
     auto* native = static_cast<content::WebContents*>(const_cast<void*>(contents));
     _contents = native->GetWeakPtr();
-    InstallNavigationPolicyHook();
     compass::webkit::AttachPresentAsUserAgent(native);
     if (auto* helper = sessions::SessionTabHelper::FromWebContents(native)) {
       _sessionIdentifier = helper->session_id().id();
@@ -1519,6 +1507,10 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   }
   if (!_hostView) {
     _hostView = [[WebContentsHostView alloc] initWithContents:self];
+    if (auto* toolbox = ToolboxOf(_contents.get())) {
+      [_hostView showToolbox:toolbox->page->GetNativeView().GetNativeNSView()];
+      [_hostView placePageInToolbox:toolbox->place.ToCGRect()];
+    }
   }
   [_hostView hostPageView:view];
   return _hostView;
@@ -1661,7 +1653,31 @@ bool HasCoreWebContentsData(content::WebContents* contents) {
   return contents && ArcContentsData::FromWebContents(contents);
 }
 
+void InstallNavigationPolicy() {
+  content::GetHostNavigationStateCallback() = base::BindRepeating(&ForwardNavigationState);
+  content::GetHostTargetURLCallback() = base::BindRepeating(&ForwardTargetURL);
+  arcmod::GetNavigationThrottleHook() = base::BindRepeating(
+      [](content::NavigationThrottleRegistry& registry) {
+        registry.AddThrottle(std::make_unique<CoreNavigationPolicyThrottle>(registry));
+        compass::webkit::MaybeAddPresentAsThrottle(registry);
+      });
+  arcmod::GetAgentTabCreatedHook() =
+      base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
+  // ArcMod's app side shows the site in Safari's engine instead, as for a refused license.
+  compass::webkit::WebKitPlayerFactoryImpl::SetFailedCallback(
+      base::BindRepeating([](content::WebContents* contents, bool unsure) {
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:@"ArcModProtectedMediaFailed"
+                          object:[ArcWebContents wrapperForWebContents:contents]
+                        userInfo:@{@"keySystem" : @(compass::webkit::kFairPlayKeySystem), @"gaveUp" : @(unsure)}];
+      }));
+}
+
 bool AgentMayNotOpen(content::WebContents* source, const GURL& url) { return AgentPage::Blocks(source, url); }
+
+void MarkOpenedFrom(content::WebContents* source, content::WebContents* opened) {
+  AgentPage::MarkOpened(source, opened);
+}
 
 bool AppKnowsPage(content::WebContents* contents) {
   auto* data = contents ? ArcContentsData::FromWebContents(contents) : nullptr;
