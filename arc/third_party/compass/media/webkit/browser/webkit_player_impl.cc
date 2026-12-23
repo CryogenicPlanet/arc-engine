@@ -104,8 +104,12 @@ void WebKitPlayerImpl::StartLoading() {
 }
 
 void WebKitPlayerImpl::OnLoadingTooLong() {
-  // One that is only for later may take its time.
-  if (!HasPage() || loading_.is_null() || rate_ == 0) {
+  if (!HasPage() || loading_.is_null()) {
+    return;
+  }
+  // One that is only for later may take its time, but not keep the page.
+  if (rate_ == 0) {
+    page_->Offer();
     return;
   }
   // Nor may it start after all, once its element has the error.
