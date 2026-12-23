@@ -393,20 +393,6 @@ class CoreNavigationPolicyThrottle final : public content::NavigationThrottle {
   }
 };
 
-void ForwardNavigationState(content::WebContents*, content::InvalidateTypes);
-void ForwardTargetURL(content::WebContents*, const GURL&);
-
-void InstallNavigationPolicyHook() {
-  content::GetHostNavigationStateCallback() = base::BindRepeating(&ForwardNavigationState);
-  content::GetHostTargetURLCallback() = base::BindRepeating(&ForwardTargetURL);
-  arcmod::GetNavigationThrottleHook() = base::BindRepeating(
-      [](content::NavigationThrottleRegistry& registry) {
-        registry.AddThrottle(std::make_unique<CoreNavigationPolicyThrottle>(registry));
-      });
-  arcmod::GetAgentTabCreatedHook() =
-      base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
-}
-
 class ArcContentsObserver : public content::WebContentsObserver,
                             public blocked_content::UrlListManager::Observer,
                             public zoom::ZoomObserver {
@@ -1117,7 +1103,6 @@ uint64_t NextDiagnosticID() {
   if ((self = [super init])) {
     auto* native = static_cast<content::WebContents*>(const_cast<void*>(contents));
     _contents = native->GetWeakPtr();
-    InstallNavigationPolicyHook();
     if (auto* helper = sessions::SessionTabHelper::FromWebContents(native)) {
       _sessionIdentifier = helper->session_id().id();
     }
@@ -1447,6 +1432,17 @@ __attribute__((weak)) void InitializeRendererBridge(content::WebContents* conten
 namespace arc {
 bool HasCoreWebContentsData(content::WebContents* contents) {
   return contents && ArcContentsData::FromWebContents(contents);
+}
+
+void InstallNavigationPolicy() {
+  content::GetHostNavigationStateCallback() = base::BindRepeating(&ForwardNavigationState);
+  content::GetHostTargetURLCallback() = base::BindRepeating(&ForwardTargetURL);
+  arcmod::GetNavigationThrottleHook() = base::BindRepeating(
+      [](content::NavigationThrottleRegistry& registry) {
+        registry.AddThrottle(std::make_unique<CoreNavigationPolicyThrottle>(registry));
+      });
+  arcmod::GetAgentTabCreatedHook() =
+      base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
 }
 
 bool AgentMayNotOpen(content::WebContents* source, const GURL& url) { return AgentPage::Blocks(source, url); }
