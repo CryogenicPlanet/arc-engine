@@ -256,6 +256,7 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   }
   arc::InstallExtensionProfileInitializationHook();
   arc::InstallLinkOpening();
+  arc::InstallNavigationPolicy();
   int exit_code = ChromeMainInitializeHostedBrowser(static_cast<int>(argv->size()), argv->data());
   if (exit_code != 0) {
     LOG(ERROR) << "ArcCore: browser initialization stopped with exit code " << exit_code;
