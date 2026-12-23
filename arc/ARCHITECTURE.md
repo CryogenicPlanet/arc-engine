@@ -105,9 +105,10 @@ Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: N
   has no effect, as in Safari.
 - **One player at a time.** A document's players share one hidden page. A new player takes it over, but one for a playlist
   waits until the player before it has loaded, and has stopped for a second, ended or gone. The newest goes first. An
-  element that loses the page while it loads or plays gets an error, and so does one that should play and hasn't loaded
-  after 30 seconds. One that is paused or at its end takes the page back when it plays: it loads its playlist again and
-  seeks to where it was. Its key session asks for the license once more, by a message on the session that the site already
+  element that loses the page while it loads or plays gets an error, and so does one that took the page back to play and
+  hasn't loaded after 30 seconds. A song's first load has no such limit, but no longer keeps the page after 30 seconds.
+  One that is paused or at its end takes the page back when it plays: it loads its playlist again and seeks to where it
+  was. Its key session asks for the license once more, by a message on the session that the site already
   has, because a site's player can stop listening for key requests after the first.
 - **Now Playing.** On macOS 15 Chromium's entry is the only one: a private WebKit setting keeps the hidden page from
   adding its own. On macOS 26 (WebKit 21624.5.1.11.3) that setting does nothing, so there are two, and media keys can go to
