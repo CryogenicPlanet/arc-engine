@@ -49,11 +49,20 @@ bool ActivateContents(content::WebContents* contents) {
   return true;
 }
 
-bool PageHasKeyboard(content::WebContents* contents) {
+NSView* PageView(content::WebContents* contents) {
   content::RenderWidgetHostView* page = contents->GetRenderWidgetHostView();
-  NSView* view = page ? page->GetNativeView().GetNativeNSView() : nil;
+  return page ? page->GetNativeView().GetNativeNSView() : nil;
+}
+
+bool PageHasKeyboard(content::WebContents* contents) {
+  NSView* view = PageView(contents);
   NSResponder* focused = view.window.firstResponder;
   return view && [focused isKindOfClass:[NSView class]] && [static_cast<NSView*>(focused) isDescendantOf:view];
+}
+
+bool TypingOutsidePage(content::WebContents* contents) {
+  // A text field that's being edited hands the keyboard to an NSTextView.
+  return [PageView(contents).window.firstResponder isKindOfClass:[NSText class]];
 }
 
 // Tells records of this launch from those an earlier one left behind.
@@ -135,6 +144,7 @@ void TellOfUnfinishedClearingSoon(Profile* profile) {
 __attribute__((constructor)) static void InstallArcHostUIHooks() {
   arcmod::GetActivateContentsHook() = base::BindRepeating(&ActivateContents);
   arcmod::GetPageHasKeyboardHook() = base::BindRepeating(&PageHasKeyboard);
+  arcmod::GetTypingOutsidePageHook() = base::BindRepeating(&TypingOutsidePage);
   arcmod::GetBrowsingDataClearedHook() = base::BindRepeating(&BrowsingDataWillBeCleared);
   arcmod::GetJavaScriptDialogManagerHook() = base::BindRepeating(&arc::GetJavaScriptDialogManager);
   arcmod::GetContextMenuHook() = base::BindRepeating(&arc::ShowContextMenu);
