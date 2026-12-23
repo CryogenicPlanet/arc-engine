@@ -360,8 +360,10 @@ void WebKitPlayerPage::Offer() {
   if (gone_ || waiting_.empty() || (player_ && player_->IsBusy())) {
     return;
   }
-  Client* next = waiting_.front();
-  waiting_.erase(waiting_.begin());
+  // The newest: after a skip, that's the track the person chose, not the one
+  // that was ready before.
+  Client* next = waiting_.back();
+  waiting_.pop_back();
   next->OnPageFree();
 }
 

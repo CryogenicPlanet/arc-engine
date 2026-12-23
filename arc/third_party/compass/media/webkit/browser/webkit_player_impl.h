@@ -42,8 +42,8 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   // Takes over `page`: a player the page still has (the element's previous
   // one, on its way out) stops driving it, and the page's video gets a new
   // MediaSource, and the MediaKeys of FairPlay CDM `cdm_id` if given. A
-  // playlist's player first waits while another plays: a page can have a second
-  // element ready for the next track.
+  // playlist's player first waits while another plays or loads: a page can have
+  // a second element ready for the next track.
   WebKitPlayerImpl(scoped_refptr<WebKitPlayerPage> page,
                    mojo::PendingReceiver<mojom::WebKitPlayer> receiver,
                    mojo::PendingRemote<mojom::WebKitPlayerClient> client,
@@ -53,9 +53,9 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
                    base::OnceClosure on_failed,
                    // For a playlist, whose errors end one track: called with
                    // whether it plays or erred, instead of `on_failed` (which is
-                   // still for one that isn't allowed). WebKit
-                   // takes any license, and fails once it needs the key, which
-                   // can be some seconds into a track (the start of Spotify's
+                   // still for one that isn't allowed when it's its turn).
+                   // WebKit takes any license, and fails once it needs the
+                   // key, which can be some seconds into a track (the start of Spotify's
                    // isn't protected). So it plays once it has for 30 s, or to
                    // its end.
                    // It's for a page at `playlist_page`.
@@ -144,6 +144,10 @@ class WebKitPlayerImpl : public mojom::WebKitPlayer,
   double rate_ = 0;
   bool ended_ = false;
   base::TimeTicks stopped_;
+  // Since when a playlist loads; null once it can play or erred.
+  base::TimeTicks loading_;
+  // One that never gets there doesn't keep the page from the others.
+  static constexpr base::TimeDelta kMayLoad = base::Seconds(30);
   static constexpr base::TimeDelta kStaysBusy = base::Seconds(1);
   static constexpr double kPlaylistPlays = 30;
   double playlist_time_ = 0;

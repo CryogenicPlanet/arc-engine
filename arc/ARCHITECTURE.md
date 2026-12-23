@@ -96,15 +96,17 @@ Compass. On the sites in `IsSafariSite()` (`common/webkit_player_features.cc`: N
 - **Playlists.** Spotify writes an HLS playlist for each track and gives it to a media element. Chromium can't decrypt
   those, so the hidden WKWebView plays them, for https pages only. The browser process first writes the playlist again
   from a copy of its own (`webkit_playlist.h`), and refuses one with anything but media on the hosts where that site keeps
-  its media (`IsPlaylistMedia()`) and FairPlay's own keys. The log names a refused host, and the site moves to the
-  Safari view at once. What's left: macOS's player
+  its media (`IsPlaylistMedia()`) and FairPlay's own keys. A tag that it doesn't know is left out, and the
+  log has its name. The log also names a refused host, and the site moves to the Safari view as soon as it's that track's
+  turn. What's left: macOS's player
   follows redirects, also from https to http and to a private address (tested; Arc's Info.plist has
   `NSAllowsArbitraryLoads`). So one of the site's own media hosts could still send it there. Playlists from the network
   still play in Chromium. The sound of a playlist doesn't go through the page's Web Audio, so Spotify's loudness levelling
   has no effect, as in Safari.
 - **One player at a time.** A document's players share one hidden page. A new player takes it over, but one for a playlist
-  waits until the player before it has stopped for a second, ended or gone. An element that loses its player gets an error:
-  at once if it was still loading, otherwise when it's asked to go on.
+  waits until the player before it has loaded, and has stopped for a second, ended or gone. The newest goes first. An
+  element that loses its player gets an error: at once if it was still loading or seeking, otherwise when it's asked to go
+  on.
 - **Data.** The hidden pages of a profile share a WebKit data store, where FairPlay keeps what makes this Mac the same
   device to a service each time. Clear Browsing Data (cookies and site data) clears it, and deleting the profile removes
   it. Netflix and Spotify share it. Sites can't read it.
