@@ -96,6 +96,8 @@ class LinkOpener final : public arcmod::LinkOpenHost {
   Decision DecideLink(content::WebContents* source, const GURL& url, Disposition disposition,
                       bool from_window_open) override {
     if (decided_) { return *std::exchange(decided_, std::nullopt); }
+    // Before the question: the app shows its alert, or opens the other app, while it answers.
+    if (arc::AgentMayNotOpen(source, url)) { return {Disposition::kIgnoreAction}; }
     // Chromium's own split view (Cmd-Option-click) doesn't exist in Arc; the app has one and reads the keys itself.
     // Arc's engine asked those as background tabs (3), so the swap comes before the question.
     if (disposition == Disposition::kNewSplitView) { disposition = Disposition::kNewBackgroundTab; }

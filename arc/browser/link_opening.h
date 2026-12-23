@@ -8,6 +8,7 @@ namespace content {
 class NavigationHandle;
 class WebContents;
 }
+class GURL;
 
 namespace arc {
 // True while a page the app already decided on is being inserted. Its source's UI delegate receives it, so the
@@ -22,6 +23,10 @@ void ReportPageFromUnmanagedSource(content::WebContents* contents);
 // navigation is cancelled. Opens nothing for 0, which means the app refused or handled it. Returns false for an
 // answer it doesn't know, so that the navigation can go on where it is.
 bool OpenNavigationElsewhere(content::NavigationHandle* handle, int64_t arc_disposition);
+
+// True for a link to another app from an agent's tab, or from a page opened by one, unless the person has just clicked
+// or pressed a key there (arc_web_contents.mm).
+bool AgentMayNotOpen(content::WebContents* source, const GURL& url);
 }  // namespace arc
 
 #endif  // ARC_BROWSER_LINK_OPENING_H_
