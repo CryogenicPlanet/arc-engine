@@ -32,23 +32,32 @@ struct Tag {
 };
 
 constexpr auto kTags = base::MakeFixedFlatMap<std::string_view, Tag>({
+    {"#EXT-X-BITRATE", {false, Uri::kNone}},
     {"#EXT-X-BYTERANGE", {false, Uri::kNone}},
     {"#EXT-X-DISCONTINUITY", {false, Uri::kNone}},
     {"#EXT-X-DISCONTINUITY-SEQUENCE", {false, Uri::kNone}},
     {"#EXT-X-ENDLIST", {false, Uri::kNone}},
+    {"#EXT-X-GAP", {false, Uri::kNone}},
+    {"#EXT-X-I-FRAMES-ONLY", {false, Uri::kNone}},
     {"#EXT-X-INDEPENDENT-SEGMENTS", {false, Uri::kNone}},
     {"#EXT-X-KEY", {true, Uri::kKey}},
     {"#EXT-X-MAP", {true, Uri::kMedia}},
     {"#EXT-X-MEDIA", {true, Uri::kVariant}},
     {"#EXT-X-MEDIA-SEQUENCE", {false, Uri::kNone}},
     {"#EXT-X-PLAYLIST-TYPE", {false, Uri::kNone}},
+    {"#EXT-X-PROGRAM-DATE-TIME", {false, Uri::kNone}},
     {"#EXT-X-SESSION-KEY", {true, Uri::kKey}},
+    {"#EXT-X-START", {true, Uri::kNone}},
     {"#EXT-X-STREAM-INF", {true, Uri::kNone}},
     {"#EXT-X-TARGETDURATION", {false, Uri::kNone}},
     {"#EXT-X-VERSION", {false, Uri::kNone}},
     {"#EXTINF", {false, Uri::kNone}},
     {"#EXTM3U", {false, Uri::kNone}},
 });
+
+// Tags that the rest of a playlist can't do without: variables in its addresses,
+// and segments that it leaves out.
+constexpr std::string_view kNeededTags[] = {"#EXT-X-DEFINE", "#EXT-X-SKIP"};
 
 std::optional<std::string> CheckMedia(std::string_view text, const GURL& page) {
   const GURL url(text);
@@ -190,8 +199,23 @@ std::optional<std::string> Check(std::string_view playlist,
     const std::string_view name = line.substr(0, colon);
     const auto tag = kTags.find(name);
     if (tag == kTags.end()) {
-      LOG(ERROR) << "WebKit playlist: a tag that isn't allowed";
-      return std::nullopt;
+      const bool needed = std::ranges::contains(kNeededTags, name);
+      // The letters of its name alone, in case a page writes more there.
+      const std::string_view letters = name.substr(1);
+      const auto end = std::ranges::find_if_not(letters, [](char c) {
+        return base::IsAsciiUpper(c) || base::IsAsciiDigit(c) || c == '-';
+      });
+      LOG(ERROR) << "WebKit playlist: a tag that isn't known, "
+                 << (needed ? "refused: " : "left out: ")
+                 << letters.substr(0, std::min<size_t>(
+                                          end - letters.begin(), 40));
+      if (needed) {
+        return std::nullopt;
+      }
+      // What's left means the same without it: a duration or a byte range is
+      // for the next address, whatever tags are between them, and every address
+      // is checked by itself. The tag's own addresses go with it.
+      continue;
     }
     if (!tag->second.attributes) {
       out.emplace_back(line);

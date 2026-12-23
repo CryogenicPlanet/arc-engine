@@ -85,6 +85,10 @@ void WebKitPlayerImpl::TakePage() {
     page_->Reset();
     before->OnPageTaken();
   }
+  if (on_playlist_) {
+    loading_ = base::TimeTicks::Now();
+    page_->OfferIn(kMayLoad);
+  }
   // The page's video may be muted from a player before.
   DidUpdateAudioMutingState(web_contents() && web_contents()->IsAudioMuted());
 }
@@ -92,6 +96,8 @@ void WebKitPlayerImpl::TakePage() {
 bool WebKitPlayerImpl::IsBusy() const {
   return HasPage() && !ended_ &&
          (rate_ > 0 || !seeks_.empty() ||
+          (!loading_.is_null() &&
+           base::TimeTicks::Now() - loading_ < kMayLoad) ||
           (!stopped_.is_null() &&
            base::TimeTicks::Now() - stopped_ < kStaysBusy));
 }
@@ -99,10 +105,18 @@ bool WebKitPlayerImpl::IsBusy() const {
 void WebKitPlayerImpl::OnPageTaken() {
   SetAudible(false);
   page_taken_ = true;
+  if (!on_playlist_) {
+    return;
+  }
+  // Nothing answers these any more.
+  auto seeks = std::exchange(seeks_, {});
   // One that has played is paused or at its end, and only errs if it's asked to
-  // go on. One that was still loading would never finish.
-  if (on_playlist_ && playlist_played_ == 0) {
+  // go on. One that was still loading or seeking would never finish.
+  if (playlist_played_ == 0 || !seeks.empty()) {
     client_->OnError("another player took the page");
+  }
+  for (auto& [seq, callback] : seeks) {
+    std::move(callback).Run();
   }
 }
 
@@ -219,13 +233,18 @@ void WebKitPlayerImpl::LoadPlaylist(mojo_base::BigBuffer playlist) {
     checked = CheckPlaylist(text, playlist_page_);
   }
   if (!checked) {
+    loading_ = base::TimeTicks();
     // Our own check refused what the site wrote, so its next track would fail
-    // too: the embedder shows the site another way right now.
-    if (on_playlist_) {
+    // too: the embedder shows the site another way right now. But not while
+    // another track has the page: then this is one for later, and the site
+    // moves once it's that one's turn.
+    if (on_playlist_ && HasPage()) {
       Fail("a playlist that isn't allowed");
-    } else {
-      client_->OnError("a playlist that isn't allowed");
+      return;
     }
+    page_->StopWaiting(this);
+    client_->OnError("a playlist that isn't allowed");
+    ReportPlaylistFailed();
     return;
   }
   playlist_url_ = "data:application/vnd.apple.mpegurl;base64," +
@@ -293,6 +312,12 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
         on_playlist_.Run(true);
       }
     }
+    if (state->have_enough && !loading_.is_null()) {
+      loading_ = base::TimeTicks();
+      // Its play() comes now, if it does.
+      stopped_ = base::TimeTicks::Now();
+      page_->OfferIn(kStaysBusy);
+    }
     SetAudible(message.FindBool("audible").value_or(false));
     client_->OnStateChange(std::move(state));
   } else if (op == "seeked") {
@@ -326,6 +351,8 @@ void WebKitPlayerImpl::OnPageMessage(const std::string& op,
       Fail(text ? *text : "error");
       return;
     }
+    loading_ = base::TimeTicks();
+    page_->OfferIn(base::TimeDelta());
     client_->OnError(text ? *text : "error");
     if (!message.FindBool("network").value_or(false)) {
       ReportPlaylistFailed();
