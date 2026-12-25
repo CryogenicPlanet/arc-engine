@@ -3,6 +3,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -24,6 +25,7 @@
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
+#include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/platform/web_document_subresource_filter.h"
 #include "third_party/blink/public/platform/web_security_origin.h"
@@ -32,12 +34,14 @@
 #include "third_party/blink/public/web/web_dom_event.h"
 #include "third_party/blink/public/web/web_element.h"
 #include "third_party/blink/public/web/web_form_control_element.h"
+#include "third_party/blink/public/web/web_form_element.h"
 #include "third_party/blink/public/web/web_document_loader.h"
 #include "third_party/blink/public/web/web_css_origin.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/public/web/web_script_source.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "v8/include/v8-isolate.h"
 
 namespace arc {
 namespace {
@@ -245,6 +249,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
 
   void DidCreateNewDocument() override {
     form_changed_ = false;
+    changed_form_.reset();
     media_played_ = false;
     media_failure_pending_ = false;
     ++document_number_;
@@ -257,6 +262,13 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     InstallAdBlockFilter();
   }
   void OnDestruct() override { delete this; }
+
+  void WillSubmitForm(const blink::WebFormElement& form) override {
+    if (changed_form_ == form.GetDomNodeId() && host_.is_bound()) {
+      form_changed_ = false;  // so the next change counts again: Back can bring this very document back
+      host_->ChangedFormSent();
+    }
+  }
 
   // Arc's engine reports the focused field and each input/click on the page (ArcWebContents field state and
   // inputEvent). Listeners live on the current document and go with it.
@@ -292,6 +304,16 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
  private:
+  // The form that sends a field's value, or 0: text outside a form, a field without a name, which isn't sent, or one in a
+  // site's shadow root, which isn't seen from here.
+  static int FormOf(const blink::WebNode& target) {
+    if (!target.IsElementNode() || !target.To<blink::WebElement>().IsFormControlElement()) {
+      return 0;
+    }
+    const blink::WebFormElement form = target.To<blink::WebFormControlElement>().Form();
+    return form.IsNull() || target.To<blink::WebElement>().GetAttribute("name").IsEmpty() ? 0 : form.GetDomNodeId();
+  }
+
   void OnDOMEvent(bool is_input, blink::WebDOMEvent event) {
     const blink::WebNode target = event.Target();
     if (target.IsNull() || !host_.is_bound()) {
@@ -305,12 +327,20 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     base::DictValue payload;
     payload.Set(is_input ? "input" : "click", std::move(details));
     host_->ReportUserInput(base::WriteJson(payload).value_or(std::string()), is_input);
-    // Setting a value from script sends no event, but a script's click() on a box does, and some scripts send their own,
-    // so someone must have touched the page. After that a script's events count too: nothing here tells them apart. An
-    // event from the browser's own video or sound controls comes from that element, and changes no form.
+    // Setting a value from script sends no event, but a script's click() on a box does, and some scripts send their own.
+    // Those count only once someone has touched the page: a site's own boxes often work that way. Without a script on the
+    // stack it's a person, or an app that types for them. An event from the browser's own video or sound controls comes
+    // from that element, and changes no form.
     const bool from_player = target.IsElementNode() &&
         (target.To<blink::WebElement>().HasHTMLTagName("video") || target.To<blink::WebElement>().HasHTMLTagName("audio"));
-    if (is_input && !form_changed_ && !from_player && render_frame()->GetWebFrame()->HasStickyUserActivation()) {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    if (!is_input || from_player ||
+        (!frame->HasStickyUserActivation() && frame->GetAgentGroupScheduler()->Isolate()->InContext())) {
+      return;
+    }
+    const int form = FormOf(target);
+    changed_form_ = changed_form_.value_or(form) == form ? form : 0;
+    if (!form_changed_) {
       form_changed_ = true;
       host_->FormChangedByUser();
     }
@@ -363,7 +393,8 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   scoped_refptr<const subresource_filter::MemoryMappedRuleset> installed_filter_ruleset_;
   bool installed_ad_block_filter_ = false;
   mojo::AssociatedRemote<mojom::RendererHost> host_;
-  bool form_changed_ = false;  // reported for the current document
+  bool form_changed_ = false;        // reported for the current document, and not sent since
+  std::optional<int> changed_form_;  // the one form that was changed, or 0 if there's more to lose than that
   // Protected media on the current document (OnProtectedMedia).
   bool media_played_ = false;
   bool media_failure_pending_ = false;
