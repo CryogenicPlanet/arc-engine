@@ -1,0 +1,72 @@
+diff --git a/components/constrained_window/constrained_window_views.cc b/components/constrained_window/constrained_window_views.cc
+index cd235694d9..65cf4181a4 100644
+--- a/components/constrained_window/constrained_window_views.cc
++++ b/components/constrained_window/constrained_window_views.cc
+@@ -8,6 +8,7 @@
+ #include <memory>
+ 
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/no_destructor.h"
+@@ -193,8 +194,18 @@ void ConfigureDesiredBoundsDelegate(views::WidgetDelegate* dialog_delegate,
+       widget, dialog_host));
+ }
+ 
++BrowserModalDialogCreatedCallback& BrowserModalDialogCreated() {
++  static base::NoDestructor<BrowserModalDialogCreatedCallback> callback;
++  return *callback;
++}
++
+ }  // namespace
+ 
++void SetBrowserModalDialogCreatedCallback(
++    BrowserModalDialogCreatedCallback callback) {
++  BrowserModalDialogCreated() = std::move(callback);
++}
++
+ class BrowserModalHelper {
+  public:
+   static views::Widget* Show(std::unique_ptr<ui::DialogModel> dialog_model,
+@@ -351,6 +362,12 @@ views::Widget* CreateBrowserModalDialogViews(views::DialogDelegate* dialog,
+   requires_positioning = false;
+ #endif
+ 
++  // ArcMod: see SetBrowserModalDialogCreatedCallback().
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      BrowserModalDialogCreated()) {
++    BrowserModalDialogCreated().Run(widget, parent);
++  }
++
+   if (!requires_positioning)
+     return widget;
+ 
+diff --git a/components/constrained_window/constrained_window_views.h b/components/constrained_window/constrained_window_views.h
+index 13b334b962..37fa379c93 100644
+--- a/components/constrained_window/constrained_window_views.h
++++ b/components/constrained_window/constrained_window_views.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/callback.h"
+ #include "build/build_config.h"
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/views/widget/widget.h"
+@@ -98,6 +99,15 @@ views::Widget* CreateBrowserModalDialogViews(views::DialogDelegate* dialog,
+ views::Widget* ShowBrowserModal(std::unique_ptr<ui::DialogModel> dialog_model,
+                                 gfx::NativeWindow parent);
+ 
++// ArcMod: Arc's windows aren't views windows, so on Mac nothing places or
++// attaches the dialogs that belong to one. Runs with each new dialog and its
++// window (null if it has none), before the dialog shows.
++using BrowserModalDialogCreatedCallback =
++    base::RepeatingCallback<void(views::Widget* dialog,
++                                 gfx::NativeWindow parent)>;
++void SetBrowserModalDialogCreatedCallback(
++    BrowserModalDialogCreatedCallback callback);
++
+ // -- Other utility functions.
+ 
+ // Sets the ConstrainedWindowClient impl.

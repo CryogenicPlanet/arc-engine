@@ -79,6 +79,9 @@ or the app can reach must do what Arc's engine does, found with a CDP scenario r
 - keep the web feature disabled when Arc's engine had it off (FedCM; see the `web-features` golden).
 Never leave a lookup returning null where Chrome dereferences it: that's a crash on an ordinary page.
 
+Dialogs that belong to a window (`CreateBrowserModalDialogViews`) are sheets on Chrome's own windows. On Arc's,
+`WindowDialog` in `arc_modal_dialog_host.mm` places them over the window, keeps them on the screen, and closes them with it.
+
 ## FairPlay (`arc/third_party/compass/`)
 
 Off unless `--enable-features=ArcFairPlay` is given (ArcMod adds it unless its switch is off); macOS 14 or later. The code comes from
