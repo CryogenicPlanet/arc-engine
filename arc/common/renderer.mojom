@@ -13,6 +13,9 @@ interface RendererHost {
   // A DOM input or click event, as ArcWebContents.inputEvent JSON: {"input":{"id":N,"value":…}} or
   // {"click":{"id":N}}, N being the target's DOM node id. `text_edit` marks input events.
   ReportUserInput(string event_json, bool text_edit);
+  // Someone changed a form or text on the page: ticked a box, chose an option, a date, a color or a file, or typed. Once
+  // per document. A page that fills in its own form before anyone has touched it doesn't count.
+  FormChangedByUser();
   // Protected media in the frame got a key it can play with. Once per document.
   ProtectedMediaPlayed(string key_system);
   // It didn't, and nothing else in the frame got one in the next seconds. `gave_up`: the page closed its sessions unanswered, which can also be

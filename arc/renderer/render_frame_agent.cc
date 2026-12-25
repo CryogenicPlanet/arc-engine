@@ -244,6 +244,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void DidCreateNewDocument() override {
+    form_changed_ = false;
     media_played_ = false;
     media_failure_pending_ = false;
     ++document_number_;
@@ -304,6 +305,15 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     base::DictValue payload;
     payload.Set(is_input ? "input" : "click", std::move(details));
     host_->ReportUserInput(base::WriteJson(payload).value_or(std::string()), is_input);
+    // Setting a value from script sends no event, but a script's click() on a box does, and some scripts send their own,
+    // so someone must have touched the page. After that a script's events count too: nothing here tells them apart. An
+    // event from the browser's own video or sound controls comes from that element, and changes no form.
+    const bool from_player = target.IsElementNode() &&
+        (target.To<blink::WebElement>().HasHTMLTagName("video") || target.To<blink::WebElement>().HasHTMLTagName("audio"));
+    if (is_input && !form_changed_ && !from_player && render_frame()->GetWebFrame()->HasStickyUserActivation()) {
+      form_changed_ = true;
+      host_->FormChangedByUser();
+    }
   }
 
   void InstallAdBlockFilter() {
@@ -353,6 +363,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   scoped_refptr<const subresource_filter::MemoryMappedRuleset> installed_filter_ruleset_;
   bool installed_ad_block_filter_ = false;
   mojo::AssociatedRemote<mojom::RendererHost> host_;
+  bool form_changed_ = false;  // reported for the current document
   // Protected media on the current document (OnProtectedMedia).
   bool media_played_ = false;
   bool media_failure_pending_ = false;
