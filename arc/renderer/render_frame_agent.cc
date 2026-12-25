@@ -4,7 +4,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 
@@ -249,7 +248,6 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void DidCreateNewDocument() override {
-    password_fields_.clear();
     form_changed_ = false;
     changed_form_.reset();
     media_played_ = false;
@@ -298,9 +296,6 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
       password = element.To<blink::WebFormControlElement>().FormControlType() ==
                  blink::mojom::FormControlType::kInputPassword;
     }
-    if (password) {
-      password_fields_.insert(element.GetDomNodeId());
-    }
     if (last_focus_ == std::make_pair(editable, password) || !host_.is_bound()) {
       return;
     }
@@ -319,13 +314,9 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     return form.IsNull() || target.To<blink::WebElement>().GetAttribute("name").IsEmpty() ? 0 : form.GetDomNodeId();
   }
 
-  // Also a password that a site's "show password" button has made readable.
-  bool IsPassword(const blink::WebFormControlElement& field) {
-    if (field.FormControlType() == blink::mojom::FormControlType::kInputPassword) {
-      password_fields_.insert(field.GetDomNodeId());
-      return true;
-    }
-    return password_fields_.contains(field.GetDomNodeId()) ||
+  // Also one that a site's "show password" button has made readable: autofill's type remembers that it was a password.
+  static bool IsPassword(const blink::WebFormControlElement& field) {
+    return field.FormControlTypeForAutofill() == blink::mojom::FormControlType::kInputPassword ||
            field.GetAttribute("autocomplete").Utf8().find("password") != std::string::npos;
   }
 
@@ -410,7 +401,6 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   scoped_refptr<const subresource_filter::MemoryMappedRuleset> installed_filter_ruleset_;
   bool installed_ad_block_filter_ = false;
   mojo::AssociatedRemote<mojom::RendererHost> host_;
-  std::set<int> password_fields_;    // on the current document, also after they were made readable
   bool form_changed_ = false;        // reported for the current document, and not sent since
   std::optional<int> changed_form_;  // the one form that was changed, or 0 if there's more to lose than that
   // Protected media on the current document (OnProtectedMedia).

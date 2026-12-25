@@ -67,16 +67,23 @@ class Changes : public content::WebContentsObserver, public content::WebContents
 
   void DidStartNavigation(content::NavigationHandle* navigation) override {
     const auto sent = sending_.find(navigation->GetFrameTreeNodeId());
-    if (sent != sending_.end() && sent->second.navigation == 0 && navigation->IsFormSubmission()) {
-      sent->second.navigation = navigation->GetNavigationId();
+    if (sent == sending_.end() || sent->second.navigation != 0 || navigation->IsSameDocument()) { return; }
+    // The form that was sent is the first to go. If anything else does, or the page has moved on, it never left.
+    content::RenderFrameHost* frame = web_contents()->UnsafeFindFrameByFrameTreeNodeId(navigation->GetFrameTreeNodeId());
+    const auto* document = frame ? ChangedDocument::GetForCurrentDocument(frame) : nullptr;
+    if (!navigation->IsFormSubmission() || !document || document->number != sent->second.document) {
+      sending_.erase(sent);
+      return;
     }
+    sent->second.navigation = navigation->GetNavigationId();
+    sent->second.posted = navigation->IsPost();
   }
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     const auto sent = sending_.find(navigation->GetFrameTreeNodeId());
     if (sent == sending_.end() || sent->second.navigation != navigation->GetNavigationId()) { return; }
     const net::HttpResponseHeaders* answer = navigation->GetResponseHeaders();
     if (navigation->HasCommitted() && !navigation->IsErrorPage() && (!answer || answer->response_code() < 400) &&
-        !navigation->IsPost() && navigation->GetURL().GetWithoutRef() != sent->second.from) {
+        !navigation->IsPost() && LedOn(navigation, sent->second)) {
       unsent_.erase(sent->second.document);
     }
     sending_.erase(sent);
@@ -90,7 +97,15 @@ class Changes : public content::WebContentsObserver, public content::WebContents
     int document;
     int64_t navigation;  // 0 until it starts
     GURL from;
+    bool posted = false;
   };
+  // After a redirect the text isn't in the address any more, and the form often comes back with a note there, such as
+  // ?error=1. Then only another page counts.
+  static bool LedOn(content::NavigationHandle* navigation, const Sending& sent) {
+    const GURL to = navigation->GetURL().GetWithoutRef();
+    return sent.posted || navigation->GetRedirectChain().size() > 1
+        ? to.GetWithEmptyPath() != sent.from.GetWithEmptyPath() || to.path() != sent.from.path() : to != sent.from;
+  }
   int last_number_ = 0;
   std::set<int> unsent_;
   std::map<content::FrameTreeNodeId, Sending> sending_;
