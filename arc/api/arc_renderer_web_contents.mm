@@ -138,6 +138,12 @@ class RendererBridge : public content::WebContentsObserver,
     wrapper.inputEvent = base::SysUTF8ToNSString(event_json);
   }
 
+  void FormChangedByUser() override {
+    if (auto* frame = content::RenderFrameHost::FromID(hosts_.current_context())) {
+      MarkFormChanged(frame);
+    }
+  }
+
   // ArcMod's app side (mods/local/SafariStreaming.m) can play the page in Safari's engine instead. An embed from another
   // site says nothing about the page around it.
   void PostProtectedMedia(NSString* name, const std::string& key_system, bool gave_up) {

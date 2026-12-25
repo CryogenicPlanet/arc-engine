@@ -21,6 +21,7 @@
 
 class Profile;
 namespace content {
+class RenderFrameHost;
 class WebContents;
 }
 
@@ -168,6 +169,8 @@ void TellOfUnfinishedClearingSoon(Profile* profile);
 // Whether a browser is closing: it's gone, closes its pages, or asks them whether it may close. Asking can take a while,
 // and can still be cancelled.
 bool IsClosing(BrowserWindowInterface* browser);
+// The frame's document has a form or text that someone changed (arc_window_pages.mm).
+void MarkFormChanged(content::RenderFrameHost* frame);
 // Makes |browser| answer again for a page in its tab strip, if no browser or another one does. Returns whether it did.
 bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterface* browser);
 // Held while the app itself selects a tab, so that it isn't asked to show the tab it just chose.
