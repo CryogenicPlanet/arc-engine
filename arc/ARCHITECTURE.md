@@ -90,15 +90,19 @@ With remote debugging on in `chrome://inspect`, Chrome asks about every connecti
 - **Who it is.** From the connection's port to the one process that has its other end open, then up its parents. Each one's
   running code is checked against the known apps' signatures by audit token, so a process ID that's used again doesn't
   matter. Names and paths don't count. The nearest known app is the one that's asking, also when another one started it.
-  No answer, or a connection that two processes share, means Chrome's ordinary question. To add an app, read its requirement
-  from an official release (`codesign -d -r-`), with both the team and the exact identifier: "codex" alone could be anyone's.
+  Chrome's ordinary question comes if two processes have the connection open, or if macOS can't check one of the programs
+  on the way up. An update that replaces or deletes a running program's file does that, and that program could be a nearer
+  agent. A socket that one process is sending to another (`SCM_RIGHTS`) is in no process's list, so a copy on its way isn't
+  noticed. To add an app, read its requirement from an official release (`codesign -d -r-`), with both the team and the exact
+  identifier: "codex" alone could be anyone's.
 - **What's saved.** The app's ID in Local State (`arcmod.allowed_agents`), with an HMAC. The key comes from the Keychain
   password through HKDF (`KeychainKeyProvider::GetArcModSigningKey()`). OSCrypt's own encryption isn't proof of who wrote
   something: it falls back to a public key, and pages can have text of their choice encrypted with the real one. Only the
   dialog adds an app. ArcMod's Settings can read the list and remove from it (`+arcmodAllowedAgents`,
   `+arcmodRemoveAllowedAgent:`), which also ends the app's connections.
 - **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
-  put back an older copy of Local State from when the app was allowed.
+  put back an older copy of Local State from when the app was allowed. The signature isn't tied to a data folder either: a
+  signed list counts in any folder that ArcMod is started with.
 - **Tests.** The app "Test Agent" is signed by anyone, so it only exists when the bundle identifier is ArcMod's validation
   app *and* the test Keychain is in use. The test Keychain's key is public, so a list signed with it counts nowhere else.
 

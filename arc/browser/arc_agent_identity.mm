@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <string.h>
@@ -76,17 +77,28 @@ bool SameToken(const audit_token_t& one, const audit_token_t& other) {
   return std::ranges::equal(one.val, other.val);
 }
 
-bool HasSignature(const audit_token_t& token, const AgentApp& app) {
+// Whether the program that's running has this app's signature. Empty if macOS can't say, such as after an update replaced
+// or deleted its file: it may be that app or any other.
+std::optional<bool> HasSignature(const audit_token_t& token, const AgentApp& app) {
   NSData* data = [NSData dataWithBytes:&token length:sizeof(token)];
   NSDictionary* attributes = @{base::apple::CFToNSPtrCast(kSecGuestAttributeAudit) : data};
   base::apple::ScopedCFTypeRef<SecCodeRef> code;
   base::apple::ScopedCFTypeRef<SecRequirementRef> requirement;
-  return SecCodeCopyGuestWithAttributes(nullptr, base::apple::NSToCFPtrCast(attributes), kSecCSDefaultFlags,
-                                        code.InitializeInto()) == errSecSuccess &&
-         SecRequirementCreateWithString(
-             base::apple::NSToCFPtrCast(base::SysUTF8ToNSString(app.requirement)), kSecCSDefaultFlags,
-             requirement.InitializeInto()) == errSecSuccess &&
-         SecCodeCheckValidity(code.get(), kSecCSDefaultFlags, requirement.get()) == errSecSuccess;
+  if (SecCodeCopyGuestWithAttributes(nullptr, base::apple::NSToCFPtrCast(attributes), kSecCSDefaultFlags,
+                                     code.InitializeInto()) != errSecSuccess ||
+      SecRequirementCreateWithString(base::apple::NSToCFPtrCast(base::SysUTF8ToNSString(app.requirement)),
+                                     kSecCSDefaultFlags, requirement.InitializeInto()) != errSecSuccess) {
+    return std::nullopt;
+  }
+  switch (SecCodeCheckValidity(code.get(), kSecCSDefaultFlags, requirement.get())) {
+    case errSecSuccess:
+      return true;
+    case errSecCSReqFailed:
+    case errSecCSUnsigned:
+      return false;
+    default:
+      return std::nullopt;
+  }
 }
 
 bool IsConnection(const socket_fdinfo& socket, const net::IPEndPoint& peer, const net::IPEndPoint& server) {
@@ -101,7 +113,8 @@ bool IsConnection(const socket_fdinfo& socket, const net::IPEndPoint& peer, cons
          ntohs(static_cast<uint16_t>(ends.insi_fport)) == server.port();
 }
 
-// The one process of this user that has the connection's other end open.
+// The one process of this user that has the connection's other end open. Empty if there are more, or if a process doesn't
+// let us see what it has open. One that has quit meanwhile doesn't count.
 std::optional<pid_t> OnlyOwner(const net::IPEndPoint& peer, const net::IPEndPoint& server) {
   const uint32_t user = geteuid();
   const int size = proc_listpids(PROC_UID_ONLY, user, nullptr, 0);
@@ -121,14 +134,16 @@ std::optional<pid_t> OnlyOwner(const net::IPEndPoint& peer, const net::IPEndPoin
     if (pid <= 0 || pid == getpid()) {
       continue;
     }
+    // Both calls give 0 for an error, but reading also does for a process with nothing open.
+    errno = 0;
     const int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
-    if (needed <= 0) {
-      continue;  // gone
-    }
-    std::vector<proc_fdinfo> files(static_cast<size_t>(needed) / sizeof(proc_fdinfo) + 32);
+    std::vector<proc_fdinfo> files(static_cast<size_t>(std::max(needed, 0)) / sizeof(proc_fdinfo) + 32);
     const int read =
         proc_pidinfo(pid, PROC_PIDLISTFDS, 0, files.data(), static_cast<int>(files.size() * sizeof(proc_fdinfo)));
     if (read <= 0) {
+      if (errno != 0 && ReadProcess(pid)) {
+        return std::nullopt;
+      }
       continue;
     }
     files.resize(static_cast<size_t>(read) / sizeof(proc_fdinfo));
@@ -182,7 +197,11 @@ const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint&
       return nullptr;
     }
     for (const AgentApp& app : KnownAgentApps()) {
-      if (HasSignature(*token, app)) {
+      const std::optional<bool> is_app = HasSignature(*token, app);
+      if (!is_app) {
+        return nullptr;  // going on to its parents could name the wrong one
+      }
+      if (*is_app) {
         found = &app;
       }
     }
