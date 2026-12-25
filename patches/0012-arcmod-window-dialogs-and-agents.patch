@@ -223,10 +223,10 @@ index 54dca77bf7..08c93e0cd4 100644
    // Apple's documentation [1] recommends accessing the keychain on a worker
    // thread. [1]
 diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
-index 1814a95350..72104c4b94 100644
+index 1814a95350..8aaa425b86 100644
 --- a/content/browser/devtools/devtools_http_handler.cc
 +++ b/content/browser/devtools/devtools_http_handler.cc
-@@ -882,6 +882,18 @@ void DevToolsHttpHandler::OnWebSocketRequest(
+@@ -882,6 +882,20 @@ void DevToolsHttpHandler::OnWebSocketRequest(
        DevToolsAgentHost::RemoteDebuggingServerMode::kWithApprovalOnly) {
      if (base::StartsWith(request.path, kBrowserUrlPrefix,
                           base::CompareCase::SENSITIVE)) {
@@ -234,10 +234,12 @@ index 1814a95350..72104c4b94 100644
 +      if (base::CommandLine::ForCurrentProcess()->HasSwitch(
 +              "arcmod-host-app") &&
 +          server_ip_address_) {
++        base::CancelableOnceClosure& disconnect = disconnects_[connection_id];
++        disconnect.Reset(base::BindOnce(&DevToolsHttpHandler::Disconnect,
++                                        weak_factory_.GetWeakPtr(),
++                                        connection_id));
 +        delegate_->AcceptDebuggingFrom(
-+            request.peer, *server_ip_address_,
-+            base::BindOnce(&DevToolsHttpHandler::Disconnect,
-+                           weak_factory_.GetWeakPtr(), connection_id),
++            request.peer, *server_ip_address_, disconnect.callback(),
 +            base::BindOnce(&DevToolsHttpHandler::HandleDebuggingApproval,
 +                           weak_factory_.GetWeakPtr(), connection_id, request));
 +        return;
@@ -245,7 +247,15 @@ index 1814a95350..72104c4b94 100644
        delegate_->AcceptDebugging(
            base::BindOnce(&DevToolsHttpHandler::HandleDebuggingApproval,
                           weak_factory_.GetWeakPtr(), connection_id, request));
-@@ -953,6 +965,18 @@ void DevToolsHttpHandler::OnClose(int connection_id) {
+@@ -945,6 +959,7 @@ void DevToolsHttpHandler::OnWebSocketMessage(int connection_id,
+ }
+ 
+ void DevToolsHttpHandler::OnClose(int connection_id) {
++  disconnects_.erase(connection_id);
+   auto removed_count = connection_to_client_.erase(connection_id);
+   if (delegate_ && removed_count > 0 &&
+       mode_ ==
+@@ -953,6 +968,18 @@ void DevToolsHttpHandler::OnClose(int connection_id) {
    }
  }
  
@@ -265,10 +275,18 @@ index 1814a95350..72104c4b94 100644
      DevToolsManagerDelegate* delegate,
      std::unique_ptr<DevToolsSocketFactory> socket_factory,
 diff --git a/content/browser/devtools/devtools_http_handler.h b/content/browser/devtools/devtools_http_handler.h
-index 107e08a782..49389a2612 100644
+index 107e08a782..0a6e60d7e7 100644
 --- a/content/browser/devtools/devtools_http_handler.h
 +++ b/content/browser/devtools/devtools_http_handler.h
-@@ -109,6 +109,9 @@ class DevToolsHttpHandler {
+@@ -11,6 +11,7 @@
+ #include <set>
+ #include <string>
+ 
++#include "base/cancelable_callback.h"
+ #include "base/files/file_path.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -109,6 +110,9 @@ class DevToolsHttpHandler {
        const net::HttpServerRequestInfo& request,
        DevToolsManagerDelegate::AcceptConnectionResult result);
  
@@ -278,6 +296,16 @@ index 107e08a782..49389a2612 100644
    void DecompressAndSendJsonProtocol(int connection_id);
  
    // Returns the front end url without the host at the beginning.
+@@ -131,6 +135,9 @@ class DevToolsHttpHandler {
+   using ConnectionToClientMap =
+       std::map<int, std::unique_ptr<DevToolsAgentHostClientImpl>>;
+   ConnectionToClientMap connection_to_client_;
++  // ArcMod: Disconnect() for each connection that was asked about, cancelled
++  // once the connection is over.
++  std::map<int, base::CancelableOnceClosure> disconnects_;
+   raw_ptr<DevToolsManagerDelegate> delegate_;
+   std::unique_ptr<DevToolsSocketFactory> socket_factory_;
+   base::WeakPtrFactory<DevToolsHttpHandler> weak_factory_{this};
 diff --git a/content/public/browser/devtools_manager_delegate.cc b/content/public/browser/devtools_manager_delegate.cc
 index d25e534bb7..f5acb65256 100644
 --- a/content/public/browser/devtools_manager_delegate.cc

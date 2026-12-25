@@ -122,7 +122,7 @@ void Allow(const AgentApp& app) {
   }
 }
 
-// Each app's connections, to end them when the app is removed. One that's over already does nothing.
+// Each app's connections, to end them when the app is removed. One that's over is cancelled.
 std::map<std::string_view, std::vector<base::OnceClosure>>& Connections() {
   static base::NoDestructor<std::map<std::string_view, std::vector<base::OnceClosure>>> connections;
   return *connections;
@@ -159,7 +159,8 @@ class Question : public ui::DialogModelDelegate {
     builder.SetTitle(l10n_util::GetStringUTF16(IDS_DEV_TOOLS_CONNECTION_DIALOG_TITLE))
         .AddParagraph(ui::DialogModelLabel(base::StrCat(
             {name, u" wants full control over this browser to debug it. This includes access to your saved data, "
-                   u"cookies and site data, and the ability to navigate to any URL."})));
+                   u"cookies and site data, and the ability to navigate to any URL."})))
+        .AddParagraph(ui::DialogModelLabel(IDS_DEV_TOOLS_CONNECTION_DIALOG_MESSAGE_PART_2));
     if (can_remember) {
       builder.AddParagraph(ui::DialogModelLabel(base::StrCat(
           {u"Always Allow is for every ", name, u" session and every program it runs, until you remove it in Settings "
@@ -230,7 +231,9 @@ void Decide(base::OnceClosure disconnect,
   }
   auto accept = base::BindOnce(
       [](const AgentApp* app, base::OnceClosure disconnect, arcmod::DebuggerAnswer answer) {
-        Connections()[app->id].push_back(std::move(disconnect));
+        std::vector<base::OnceClosure>& connections = Connections()[app->id];
+        std::erase_if(connections, [](const base::OnceClosure& connection) { return connection.IsCancelled(); });
+        connections.push_back(std::move(disconnect));
         std::move(answer).Run(Result::kAllow);
       },
       app, std::move(disconnect));
