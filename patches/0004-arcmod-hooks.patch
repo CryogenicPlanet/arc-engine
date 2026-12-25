@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..5d3e6118db
+index 0000000000..3f6f0eced7
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,476 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -24,6 +24,7 @@ index 0000000000..5d3e6118db
 +#include "base/memory/weak_ptr.h"
 +#include "base/time/time.h"
 +#include "chrome/browser/devtools/devtools_dock_side.h"
++#include "content/public/browser/devtools_manager_delegate.h"
 +#include "content/public/browser/page_navigator.h"
 +#include "net/base/auth.h"
 +#include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -35,6 +36,7 @@ index 0000000000..5d3e6118db
 +class Profile;
 +namespace net {
 +class AuthChallengeInfo;
++class IPEndPoint;
 +}  // namespace net
 +namespace permissions {
 +class PermissionPrompt;
@@ -458,6 +460,23 @@ index 0000000000..5d3e6118db
 +  return *hook;
 +}
 +
++// A program wants to debug the browser, with "Allow remote debugging" on in chrome://inspect. The hook finds out which
++// program that is, and runs |answer| itself or gives it to |ask|, Chrome's own question. |disconnect| ends the
++// connection after it was allowed.
++using DebuggerAnswer = content::DevToolsManagerDelegate::AcceptCallback;
++using DebuggerConnectionHook =
++    base::RepeatingCallback<void(const net::IPEndPoint& peer,
++                                 const net::IPEndPoint& server,
++                                 base::OnceClosure disconnect,
++                                 base::OnceCallback<void(DebuggerAnswer)> ask,
++                                 DebuggerAnswer answer)>;
++inline DebuggerConnectionHook& GetDebuggerConnectionHook() {
++  static base::NoDestructor<DebuggerConnectionHook> hook;
++  return *hook;
++}
++// The programs that were allowed for good, signed by arc/browser/arc_agent_access.mm. In Local State.
++inline constexpr char kAllowedAgentsPref[] = "arcmod.allowed_agents";
++
 +}  // namespace arcmod
 +
 +#endif  // CHROME_BROWSER_ARCMOD_ARCMOD_HOOKS_H_
@@ -490,7 +509,7 @@ index f0c512664f..87afc34856 100644
  }
  
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 1289aceab0..865b848442 100644
+index 1289aceab0..370422ba85 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,8 @@
@@ -510,7 +529,16 @@ index 1289aceab0..865b848442 100644
  #include "content/public/common/buildflags.h"
  #include "content/public/common/child_process_id.h"
  #include "content/public/common/content_descriptors.h"
-@@ -1750,6 +1753,8 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
+@@ -1633,6 +1636,8 @@ void ChromeContentBrowserClient::RegisterLocalStatePrefs(
+   registry->RegisterBooleanPref(prefs::kDataURLWhitespacePreservationEnabled,
+                                 true);
+   registry->RegisterBooleanPref(prefs::kEnableUnsafeSwiftShader, false);
++  // ArcMod: the agent apps that may debug the browser without asking.
++  registry->RegisterDictionaryPref(arcmod::kAllowedAgentsPref);
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID)
+   registry->RegisterBooleanPref(prefs::kOutOfProcessSystemDnsResolutionEnabled,
+                                 true);
+@@ -1750,6 +1755,8 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
  
    registry->RegisterIntegerPref(prefs::kCpuPerformanceTierOverride,
                                  prefs::kCpuPerformanceTierOverrideNone);
@@ -519,7 +547,7 @@ index 1289aceab0..865b848442 100644
  }
  
  // static
-@@ -3108,6 +3113,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+@@ -3108,6 +3115,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
  void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
      base::CommandLine* command_line,
      int child_process_id) {
@@ -534,7 +562,7 @@ index 1289aceab0..865b848442 100644
    crash_keys::AppendStringAnnotationsCommandLineSwitch(command_line);
  #if BUILDFLAG(IS_MAC)
    std::unique_ptr<metrics::ClientInfo> client_info =
-@@ -5811,6 +5824,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5811,6 +5826,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -545,7 +573,7 @@ index 1289aceab0..865b848442 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7634,6 +7651,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7634,6 +7653,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
      mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
    CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
  
@@ -557,7 +585,7 @@ index 1289aceab0..865b848442 100644
    // Direct launch schemes (google-chrome:, chromium:) are not supported on
    // Android.
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
-@@ -7739,6 +7761,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7739,6 +7763,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {

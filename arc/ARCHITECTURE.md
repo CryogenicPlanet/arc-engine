@@ -82,6 +82,26 @@ Never leave a lookup returning null where Chrome dereferences it: that's a crash
 Dialogs that belong to a window (`CreateBrowserModalDialogViews`) are sheets on Chrome's own windows. On Arc's,
 `WindowDialog` in `arc_modal_dialog_host.mm` places them over the window, keeps them on the screen, and closes them with it.
 
+## Who may debug the browser (`arc/browser/arc_agent_access.mm`, `arc_agent_identity.mm`)
+
+With remote debugging on in `chrome://inspect`, Chrome asks about every connection. For an app in the list in
+`arc_agent_identity.mm` the question also has "Always Allow", and then that app connects without it.
+
+- **Who it is.** From the connection's port to the one process that has its other end open, then up its parents. Each one's
+  running code is checked against the known apps' signatures by audit token, so a process ID that's used again doesn't
+  matter. Names and paths don't count. The nearest known app is the one that's asking, also when another one started it.
+  No answer, or a connection that two processes share, means Chrome's ordinary question. To add an app, read its requirement
+  from an official release (`codesign -d -r-`), with both the team and the exact identifier: "codex" alone could be anyone's.
+- **What's saved.** The app's ID in Local State (`arcmod.allowed_agents`), with an HMAC. The key comes from the Keychain
+  password through HKDF (`KeychainKeyProvider::GetArcModSigningKey()`). OSCrypt's own encryption isn't proof of who wrote
+  something: it falls back to a public key, and pages can have text of their choice encrypted with the real one. Only the
+  dialog adds an app. ArcMod's Settings can read the list and remove from it (`+arcmodAllowedAgents`,
+  `+arcmodRemoveAllowedAgent:`), which also ends the app's connections.
+- **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
+  put back an older copy of Local State from when the app was allowed.
+- **Tests.** The app "Test Agent" is signed by anyone, so it only exists when the bundle identifier is ArcMod's validation
+  app *and* the test Keychain is in use. The test Keychain's key is public, so a list signed with it counts nowhere else.
+
 ## FairPlay (`arc/third_party/compass/`)
 
 Off unless `--enable-features=ArcFairPlay` is given (ArcMod adds it unless its switch is off); macOS 14 or later. The code comes from

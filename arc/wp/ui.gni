@@ -1,5 +1,6 @@
 # Work package "ui": sources and deps (absolute //arc/... paths). Owned by that package.
 wp_ui_sources = [
+  "//arc/api/arc_ui_agents.mm",
   "//arc/api/arc_ui_auth.mm",
   "//arc/api/arc_ui_hooks.mm",
   "//arc/api/arc_ui_javascript.mm",
@@ -8,11 +9,22 @@ wp_ui_sources = [
   "//arc/api/arc_ui_notifications.mm",
   "//arc/api/arc_ui_permissions.mm",
   "//arc/api/arc_ui_values.mm",
+  "//arc/browser/arc_agent_access.h",
+  "//arc/browser/arc_agent_access.mm",
+  "//arc/browser/arc_agent_identity.h",
+  "//arc/browser/arc_agent_identity.mm",
   "//arc/browser/ui_hooks.h",
   "//arc/browser/ui_notifications.h",
   "//arc/browser/ui_values.h",
 ]
 wp_ui_deps = [
+  "//components/constrained_window",
+  "//components/os_crypt/async/browser",
+  "//components/os_crypt/async/browser:keychain_key_provider",
+  "//components/os_crypt/common",
+  "//components/prefs",
+  "//crypto",
+  "//net",
   "//chrome/services/mac_notifications",
   "//components/infobars/content",
   "//components/infobars/core",
@@ -22,4 +34,5 @@ wp_ui_deps = [
   "//ui/base",
   "//ui/gfx",
   "//ui/menus",
+  "//ui/views",
 ]

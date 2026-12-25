@@ -1,3 +1,58 @@
+diff --git a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
+index a1bbacbb6a..b9700af34c 100644
+--- a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
++++ b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
+@@ -14,6 +14,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/devtools/chrome_devtools_session.h"
+ #include "chrome/browser/devtools/device/android_device_manager.h"
+@@ -681,6 +682,27 @@ void ChromeDevToolsManagerDelegate::AcceptDebugging(AcceptCallback callback) {
+   DevToolsConnectionDialog::Show(last_active, std::move(wrapped_callback));
+ }
+ 
++void ChromeDevToolsManagerDelegate::AcceptDebuggingFrom(
++    const net::IPEndPoint& peer,
++    const net::IPEndPoint& server,
++    base::OnceClosure disconnect,
++    AcceptCallback callback) {
++  // ArcMod: ArcCore knows some programs, and which of them may always connect.
++  if (const auto& hook = arcmod::GetDebuggerConnectionHook(); !hook.is_null()) {
++    hook.Run(peer, server, std::move(disconnect),
++             base::BindOnce([](AcceptCallback answer) {
++               if (auto* instance = GetInstance()) {
++                 instance->AcceptDebugging(std::move(answer));
++               } else {
++                 std::move(answer).Run(AcceptConnectionResult::kDeny);
++               }
++             }),
++             std::move(callback));
++    return;
++  }
++  AcceptDebugging(std::move(callback));
++}
++
+ void ChromeDevToolsManagerDelegate::SetActiveWebSocketConnections(
+     size_t count) {
+   if (infobars::IsInfoBarMigrated(
+diff --git a/chrome/browser/devtools/chrome_devtools_manager_delegate.h b/chrome/browser/devtools/chrome_devtools_manager_delegate.h
+index 757f303499..74f7249a3e 100644
+--- a/chrome/browser/devtools/chrome_devtools_manager_delegate.h
++++ b/chrome/browser/devtools/chrome_devtools_manager_delegate.h
+@@ -109,6 +109,10 @@ class ChromeDevToolsManagerDelegate : public content::DevToolsManagerDelegate,
+       content::WebContents* web_contents,
+       BrowserWindowCaptureDeviceCallback callback) override;
+   void AcceptDebugging(AcceptCallback) override;
++  void AcceptDebuggingFrom(const net::IPEndPoint& peer,
++                           const net::IPEndPoint& server,
++                           base::OnceClosure disconnect,
++                           AcceptCallback) override;
+   void SetActiveWebSocketConnections(size_t count) override;
+ 
+   void DevicesAvailable(
 diff --git a/components/constrained_window/constrained_window_views.cc b/components/constrained_window/constrained_window_views.cc
 index cd235694d9..65cf4181a4 100644
 --- a/components/constrained_window/constrained_window_views.cc
@@ -70,3 +125,204 @@ index 13b334b962..37fa379c93 100644
  // -- Other utility functions.
  
  // Sets the ConstrainedWindowClient impl.
+diff --git a/components/os_crypt/async/browser/keychain_key_provider.h b/components/os_crypt/async/browser/keychain_key_provider.h
+index cd7671cbeb..f5a02f9bdd 100644
+--- a/components/os_crypt/async/browser/keychain_key_provider.h
++++ b/components/os_crypt/async/browser/keychain_key_provider.h
+@@ -7,6 +7,8 @@
+ 
+ #include <stdint.h>
+ 
++#include <array>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -34,6 +36,13 @@ class COMPONENT_EXPORT(OS_CRYPT_ASYNC) KeychainKeyProvider
+   KeychainKeyProvider& operator=(const KeychainKeyProvider&) = delete;
+   ~KeychainKeyProvider() override;
+ 
++  // ArcMod: a key for signing ArcMod's own records, derived from the same
++  // Keychain password. Data encrypted with the ordinary key isn't proof of who
++  // wrote it: that key is also used on text that pages choose, and decryption
++  // falls back to a key that's public. Null until a provider has read the
++  // password, and when Arc's app doesn't host the engine. Any thread.
++  static std::optional<std::array<uint8_t, 32>> GetArcModSigningKey();
++
+  private:
+   friend class KeychainKeyProviderCompatTest;
+   FRIEND_TEST_ALL_PREFIXES(KeychainKeyProviderTest, GetKey_Success);
+diff --git a/components/os_crypt/async/browser/keychain_key_provider.mm b/components/os_crypt/async/browser/keychain_key_provider.mm
+index 54dca77bf7..08c93e0cd4 100644
+--- a/components/os_crypt/async/browser/keychain_key_provider.mm
++++ b/components/os_crypt/async/browser/keychain_key_provider.mm
+@@ -15,13 +15,17 @@
+ #include "base/containers/span.h"
+ #include "base/containers/to_vector.h"
+ #include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
+ #include "base/task/thread_pool.h"
++#include "base/thread_annotations.h"
+ #include "base/types/expected.h"
+ #include "components/os_crypt/async/common/algorithm.mojom.h"
+ #include "components/os_crypt/common/keychain_password_mac.h"
+ #include "components/os_crypt/common/os_crypt_switches.h"
+ #include "crypto/apple/fake_keychain_v2.h"
+ #include "crypto/apple/keychain_v2.h"
++#include "crypto/hash.h"
+ #include "crypto/kdf.h"
+ #include "crypto/subtle_passkey.h"
+ 
+@@ -36,6 +40,16 @@
+     std::to_array<uint8_t>({'s', 'a', 'l', 't', 'y', 's', 'a', 'l', 't'});
+ constexpr size_t kIterations = 1003;
+ 
++// ArcMod: see GetArcModSigningKey().
++struct ArcModSigningKey {
++  base::Lock lock;
++  std::optional<std::array<uint8_t, 32>> key GUARDED_BY(lock);
++};
++ArcModSigningKey& GetArcModSigningKeyStorage() {
++  static base::NoDestructor<ArcModSigningKey> storage;
++  return *storage;
++}
++
+ // This function runs on a worker thread and performs blocking Keychain IO.
+ base::expected<Encryptor::Key, KeyProvider::KeyError> GetKeyTask(
+     crypto::SubtlePassKey subtle_passkey,
+@@ -63,6 +77,15 @@
+     return base::unexpected(KeyProvider::KeyError::kTemporarilyUnavailable);
+   }
+ 
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    auto key = crypto::kdf::Hkdf<32>(
++        crypto::hash::HashKind::kSha256, base::as_byte_span(password),
++        /*salt=*/{}, base::byte_span_from_cstring("ArcMod signed records v1"));
++    ArcModSigningKey& storage = GetArcModSigningKeyStorage();
++    base::AutoLock lock(storage.lock);
++    storage.key = key;
++  }
++
+   std::array<uint8_t, kDerivedKeySize> key_bytes;
+   crypto::kdf::Pbkdf2HmacSha1({.iterations = kIterations},
+                               base::as_byte_span(password), pbkdf2_salt,
+@@ -94,6 +117,14 @@
+ 
+ KeychainKeyProvider::~KeychainKeyProvider() = default;
+ 
++// static
++std::optional<std::array<uint8_t, 32>>
++KeychainKeyProvider::GetArcModSigningKey() {
++  ArcModSigningKey& storage = GetArcModSigningKeyStorage();
++  base::AutoLock lock(storage.lock);
++  return storage.key;
++}
++
+ void KeychainKeyProvider::GetKey(KeyCallback callback) {
+   // Apple's documentation [1] recommends accessing the keychain on a worker
+   // thread. [1]
+diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
+index 1814a95350..72104c4b94 100644
+--- a/content/browser/devtools/devtools_http_handler.cc
++++ b/content/browser/devtools/devtools_http_handler.cc
+@@ -882,6 +882,18 @@ void DevToolsHttpHandler::OnWebSocketRequest(
+       DevToolsAgentHost::RemoteDebuggingServerMode::kWithApprovalOnly) {
+     if (base::StartsWith(request.path, kBrowserUrlPrefix,
+                          base::CompareCase::SENSITIVE)) {
++      // ArcMod: Arc's app can tell which program is asking.
++      if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++              "arcmod-host-app") &&
++          server_ip_address_) {
++        delegate_->AcceptDebuggingFrom(
++            request.peer, *server_ip_address_,
++            base::BindOnce(&DevToolsHttpHandler::Disconnect,
++                           weak_factory_.GetWeakPtr(), connection_id),
++            base::BindOnce(&DevToolsHttpHandler::HandleDebuggingApproval,
++                           weak_factory_.GetWeakPtr(), connection_id, request));
++        return;
++      }
+       delegate_->AcceptDebugging(
+           base::BindOnce(&DevToolsHttpHandler::HandleDebuggingApproval,
+                          weak_factory_.GetWeakPtr(), connection_id, request));
+@@ -953,6 +965,18 @@ void DevToolsHttpHandler::OnClose(int connection_id) {
+   }
+ }
+ 
++void DevToolsHttpHandler::Disconnect(int connection_id) {
++  if (!thread_ || !connection_to_client_.contains(connection_id)) {
++    return;
++  }
++  // The client goes first, so nothing it already sent runs after this.
++  OnClose(connection_id);
++  thread_->task_runner()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&ServerWrapper::Close,
++                     base::Unretained(server_wrapper_.get()), connection_id));
++}
++
+ DevToolsHttpHandler::DevToolsHttpHandler(
+     DevToolsManagerDelegate* delegate,
+     std::unique_ptr<DevToolsSocketFactory> socket_factory,
+diff --git a/content/browser/devtools/devtools_http_handler.h b/content/browser/devtools/devtools_http_handler.h
+index 107e08a782..49389a2612 100644
+--- a/content/browser/devtools/devtools_http_handler.h
++++ b/content/browser/devtools/devtools_http_handler.h
+@@ -109,6 +109,9 @@ class DevToolsHttpHandler {
+       const net::HttpServerRequestInfo& request,
+       DevToolsManagerDelegate::AcceptConnectionResult result);
+ 
++  // ArcMod: ends a connection that was approved before.
++  void Disconnect(int connection_id);
++
+   void DecompressAndSendJsonProtocol(int connection_id);
+ 
+   // Returns the front end url without the host at the beginning.
+diff --git a/content/public/browser/devtools_manager_delegate.cc b/content/public/browser/devtools_manager_delegate.cc
+index d25e534bb7..f5acb65256 100644
+--- a/content/public/browser/devtools_manager_delegate.cc
++++ b/content/public/browser/devtools_manager_delegate.cc
+@@ -152,6 +152,14 @@ void DevToolsManagerDelegate::AcceptDebugging(AcceptCallback callback) {
+       content::DevToolsManagerDelegate::AcceptConnectionResult::kDeny);
+ }
+ 
++void DevToolsManagerDelegate::AcceptDebuggingFrom(
++    const net::IPEndPoint& peer,
++    const net::IPEndPoint& server,
++    base::OnceClosure disconnect,
++    AcceptCallback callback) {
++  AcceptDebugging(std::move(callback));
++}
++
+ void DevToolsManagerDelegate::SetActiveWebSocketConnections(size_t count) {}
+ 
+ DevToolsManagerDelegate::~DevToolsManagerDelegate() = default;
+diff --git a/content/public/browser/devtools_manager_delegate.h b/content/public/browser/devtools_manager_delegate.h
+index 9f66813915..20c05bba79 100644
+--- a/content/public/browser/devtools_manager_delegate.h
++++ b/content/public/browser/devtools_manager_delegate.h
+@@ -23,6 +23,10 @@ namespace base {
+ class DictValue;
+ }  // namespace base
+ 
++namespace net {
++class IPEndPoint;
++}  // namespace net
++
+ namespace content {
+ 
+ class DevToolsAgentHostClientChannel;
+@@ -222,6 +226,13 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
+   // Called when a new debugging connection is received if the
+   // remote debugging server is started in approval mode.
+   virtual void AcceptDebugging(AcceptCallback);
++  // ArcMod: the same, when Arc's app hosts the engine. `peer` and `server` are
++  // the two ends of the connection, and `disconnect` ends it after it has been
++  // accepted. Asks AcceptDebugging() by default.
++  virtual void AcceptDebuggingFrom(const net::IPEndPoint& peer,
++                                   const net::IPEndPoint& server,
++                                   base::OnceClosure disconnect,
++                                   AcceptCallback);
+   // Called when the number of active WebSocket connections changes
+   // The embedder can use this information to update the UI.
+   virtual void SetActiveWebSocketConnections(size_t count);
