@@ -107,6 +107,9 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
 - **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
   put back an older copy of Local State from when the app was allowed. The signature isn't tied to a data folder either: a
   signed list counts in any folder that ArcMod is started with.
+- **Doubts that pass.** A program that starts another one shares the connection with it for a moment, and macOS can't read
+  one that's quitting. So a look-up that can't tell is done again from the start, five times within a second. The test app
+  logs why ("can't tell who connects").
 - **Tests.** The app "Test Agent" is signed by anyone, so it only exists when the bundle identifier is ArcMod's validation
   app *and* the test Keychain is in use. The test Keychain's key is public, so a list signed with it counts nowhere else.
 

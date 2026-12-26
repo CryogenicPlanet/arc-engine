@@ -263,18 +263,28 @@ class Question : public ui::DialogModelDelegate {
   base::OnceCallback<void(Choice)> answer_;
 };
 
+// |disconnect| is cancelled once the program has left. Allowing it then would leave a connection open that nobody has.
 void Decide(base::OnceClosure disconnect, arcmod::DebuggerAnswer answer, const AgentApp* app) {
+  if (disconnect.IsCancelled()) {
+    std::move(answer).Run(Result::kDeny);
+    return;
+  }
   if (!app) {
     Question::Ask(nullptr, /*can_remember=*/false,
                   base::BindOnce(
-                      [](arcmod::DebuggerAnswer answer, Choice choice) {
-                        std::move(answer).Run(choice == Choice::kAllow ? Result::kAllow : Result::kDeny);
+                      [](base::OnceClosure disconnect, arcmod::DebuggerAnswer answer, Choice choice) {
+                        const bool allow = choice == Choice::kAllow && !disconnect.IsCancelled();
+                        std::move(answer).Run(allow ? Result::kAllow : Result::kDeny);
                       },
-                      std::move(answer)));
+                      std::move(disconnect), std::move(answer)));
     return;
   }
   auto accept = base::BindOnce(
       [](const AgentApp* app, base::OnceClosure disconnect, arcmod::DebuggerAnswer answer) {
+        if (disconnect.IsCancelled()) {
+          std::move(answer).Run(Result::kDeny);
+          return;
+        }
         std::vector<base::OnceClosure>& connections = Connections()[app->id];
         std::erase_if(connections, [](const base::OnceClosure& connection) { return connection.IsCancelled(); });
         connections.push_back(std::move(disconnect));
@@ -309,7 +319,9 @@ void OnDebuggerConnection(const net::IPEndPoint& peer,
   g_browser_process->os_crypt_async()->GetInstance(base::BindOnce(
       [](net::IPEndPoint peer, net::IPEndPoint server, base::OnceCallback<void(const AgentApp*)> decide,
          scoped_refptr<os_crypt_async::Encryptor>) {
-        base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+        base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE,
+                                                     {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+                                                      base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
                                                      base::BindOnce(&FindAgentApp, peer, server), std::move(decide));
       },
       peer, server, base::BindOnce(&Decide, std::move(disconnect), std::move(answer))));

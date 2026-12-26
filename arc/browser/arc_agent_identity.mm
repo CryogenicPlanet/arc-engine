@@ -15,12 +15,20 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "base/apple/bridging.h"
 #include "base/apple/scoped_cftyperef.h"
 #include "base/command_line.h"
+#include "base/logging.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/threading/platform_thread.h"
+#include "base/threading/scoped_blocking_call.h"
+#include "base/time/time.h"
+#include "base/types/expected.h"
 #include "components/os_crypt/common/os_crypt_switches.h"
 #include "net/base/ip_endpoint.h"
 
@@ -113,19 +121,26 @@ bool IsConnection(const socket_fdinfo& socket, const net::IPEndPoint& peer, cons
          ntohs(static_cast<uint16_t>(ends.insi_fport)) == server.port();
 }
 
-// The one process of this user that has the connection's other end open. Empty if there are more, or if a process doesn't
+// What a look-up found, or why it can't tell.
+template <typename T>
+using Found = base::expected<T, std::string>;
+base::unexpected<std::string> Doubt(std::string_view reason, pid_t pid = 0) {
+  return base::unexpected(pid ? base::StrCat({reason, ", process ", base::NumberToString(pid)}) : std::string(reason));
+}
+
+// The one process of this user that has the connection's other end open. A doubt if there are more, or if a process doesn't
 // let us see what it has open. One that has quit meanwhile doesn't count.
-std::optional<pid_t> OnlyOwner(const net::IPEndPoint& peer, const net::IPEndPoint& server) {
+Found<pid_t> OnlyOwner(const net::IPEndPoint& peer, const net::IPEndPoint& server) {
   const uint32_t user = geteuid();
   const int size = proc_listpids(PROC_UID_ONLY, user, nullptr, 0);
   if (size <= 0) {
-    return std::nullopt;
+    return Doubt("no list of processes");
   }
   // Room for the ones that start meanwhile.
   std::vector<pid_t> pids(static_cast<size_t>(size) / sizeof(pid_t) + 64);
   const int filled = proc_listpids(PROC_UID_ONLY, user, pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
   if (filled <= 0) {
-    return std::nullopt;
+    return Doubt("no list of processes");
   }
   pids.resize(static_cast<size_t>(filled) / sizeof(pid_t));
 
@@ -141,8 +156,8 @@ std::optional<pid_t> OnlyOwner(const net::IPEndPoint& peer, const net::IPEndPoin
     const int read =
         proc_pidinfo(pid, PROC_PIDLISTFDS, 0, files.data(), static_cast<int>(files.size() * sizeof(proc_fdinfo)));
     if (read <= 0) {
-      if (errno != 0 && ReadProcess(pid)) {
-        return std::nullopt;
+      if (const int error = errno; error != 0 && ReadProcess(pid)) {
+        return Doubt(base::StrCat({"can't see what's open, error ", base::NumberToString(error)}), pid);
       }
       continue;
     }
@@ -157,11 +172,14 @@ std::optional<pid_t> OnlyOwner(const net::IPEndPoint& peer, const net::IPEndPoin
       continue;
     }
     if (owner) {
-      return std::nullopt;  // shared, so there's no telling who uses it
+      return Doubt(base::StrCat({"shared with ", base::NumberToString(*owner)}), pid);  // no telling who uses it
     }
     owner = pid;
   }
-  return owner;
+  if (!owner) {
+    return Doubt("nobody has the connection");
+  }
+  return *owner;
 }
 
 }  // namespace
@@ -178,14 +196,16 @@ base::span<const AgentApp> KnownAgentApps() {
   return IsValidationBuild() ? all : all.first(all.size() - 1);
 }
 
-const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint& server) {
+namespace {
+// Null if it is certain that no known app has the connection.
+Found<const AgentApp*> LookUp(const net::IPEndPoint& peer, const net::IPEndPoint& server) {
   const net::IPAddress loopback = net::IPAddress::IPv4Localhost();
   if (peer.address() != loopback || server.address() != loopback) {
     return nullptr;
   }
-  const std::optional<pid_t> owner = OnlyOwner(peer, server);
-  if (!owner) {
-    return nullptr;
+  const Found<pid_t> owner = OnlyOwner(peer, server);
+  if (!owner.has_value()) {
+    return base::unexpected(owner.error());
   }
   pid_t pid = *owner;
   std::optional<Process> process = ReadProcess(pid);
@@ -194,12 +214,12 @@ const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint&
   const AgentApp* found = nullptr;
   for (int parents = 0; !found; ++parents) {
     if (!process || !token || parents > kMostParents) {
-      return nullptr;
+      return Doubt(parents > kMostParents ? "too many parents" : "can't read the process", pid);
     }
     for (const AgentApp& app : KnownAgentApps()) {
       const std::optional<bool> is_app = HasSignature(*token, app);
       if (!is_app) {
-        return nullptr;  // going on to its parents could name the wrong one
+        return Doubt("macOS can't check the signature", pid);  // its parents could be the wrong one
       }
       if (*is_app) {
         found = &app;
@@ -210,7 +230,7 @@ const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint&
     }
     const std::optional<Process> parent = ReadProcess(process->parent);
     if (!parent) {
-      return nullptr;
+      return Doubt("can't read the parent", process->parent);
     }
     if (parent->user != geteuid()) {
       break;  // such as a terminal's login, which runs as root; agents run as the user
@@ -220,14 +240,42 @@ const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint&
     const std::optional<Process> again = ReadProcess(pid);
     const std::optional<audit_token_t> token_again = TokenOf(pid);
     if (!again || again->parent != process->parent || !token_again || !SameToken(*token, *token_again)) {
-      return nullptr;
+      return Doubt("became another program", pid);
     }
     pid = process->parent;
     process = parent;
     token = parent_token;
   }
   // The connection didn't change hands meanwhile.
-  return found && OnlyOwner(peer, server) == owner ? found : nullptr;
+  if (found) {
+    const Found<pid_t> now = OnlyOwner(peer, server);
+    if (!now.has_value()) {
+      return base::unexpected(now.error());
+    }
+    if (*now != *owner) {
+      return Doubt("changed hands", *now);
+    }
+  }
+  return found;
+}
+}  // namespace
+
+const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint& server) {
+  // Some doubts pass by themselves. A program that starts another one shares its connections with it for a moment, and one
+  // that's quitting can't be read. Each try checks everything again.
+  constexpr int kTries = 5;
+  const base::ScopedBlockingCall waits(FROM_HERE, base::BlockingType::WILL_BLOCK);
+  for (int i = 1;; ++i) {
+    const Found<const AgentApp*> found = LookUp(peer, server);
+    if (found.has_value()) {
+      return *found;
+    }
+    LOG_IF(ERROR, IsValidationBuild()) << "Arc: can't tell who connects, try " << i << ": " << found.error();
+    if (i == kTries) {
+      return nullptr;
+    }
+    base::PlatformThread::Sleep(base::Milliseconds(200));
+  }
 }
 
 }  // namespace arc

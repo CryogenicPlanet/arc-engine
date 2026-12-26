@@ -25,7 +25,7 @@ bool IsValidationBuild();
 
 // The known app that made the connection from |peer| to |server| on this Mac: the program at the other end, or else the
 // nearest of the programs that started it, that's running code with such an app's signature. Null if there's none, or any
-// doubt about who has the connection. Blocks for some milliseconds; not for the UI thread.
+// doubt about who has the connection. Blocks for some milliseconds, or about a second in doubt; not for the UI thread.
 const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint& server);
 
 }  // namespace arc
