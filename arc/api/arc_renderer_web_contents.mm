@@ -34,7 +34,6 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
-#include "url/origin.h"
 
 @interface ArcWebContents (RendererCountAccessors)
 @property(nonatomic) int blockedResourceCount;
@@ -87,17 +86,16 @@ class RendererBridge : public content::WebContentsObserver,
       return;
     }
 
-    // Pick the final destination after redirects. An error or sandboxed page
-    // can have a matching URL without committing the site's origin.
+    // Arc matches the final URL host, including pages that sandbox their
+    // own origin. An error page always clears the previous selection.
     const GURL& url = navigation->GetURL();
-    const auto origin = navigation->GetOriginToCommit();
     mojom::HostEffectsConfigurationPtr selected;
-    if (navigation->GetNetErrorCode() == net::OK && url.SchemeIsHTTPOrHTTPS() &&
-        origin && origin->IsSameOriginWith(url)) {
+    if (navigation->GetNetErrorCode() == net::OK && url.SchemeIsHTTPOrHTTPS()) {
+      const std::string host(url.host());
       auto* profile = Profile::FromBrowserContext(web_contents()->GetBrowserContext());
-      if (const auto* rule = GetEffectsForHost(profile, origin->host())) {
+      if (const auto* rule = GetEffectsForHost(profile, host)) {
         selected = mojom::HostEffectsConfiguration::New();
-        selected->host = origin->host();
+        selected->host = host;
         for (const auto& source : rule->stylesheets) {
           selected->stylesheets.push_back(mojom::EffectSource::New(source.identifier, source.source));
         }

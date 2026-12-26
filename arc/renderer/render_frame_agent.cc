@@ -246,9 +246,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
       return;
     }
     const GURL url(document.Url());
-    const url::Origin origin = frame->GetSecurityOrigin();
-    if (!url.SchemeIsHTTPOrHTTPS() || !origin.IsSameOriginWith(url) ||
-        origin.host() != effects_->host) {
+    if (!url.SchemeIsHTTPOrHTTPS() || url.host() != effects_->host) {
       return;
     }
     // A script may reenter and replace the frame's configuration.
