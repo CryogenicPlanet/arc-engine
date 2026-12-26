@@ -50,7 +50,7 @@ interface RenderFrameAgent {
   // Arc's renderer-process Picture-in-Picture policies (process-wide, like Arc's engine).
   SetSkipUserActivationForPiP(bool enabled);
   SetIgnoreDisablePiPAttribute(bool enabled);
-  // One exact host until the next browser commit, or null to clear it.
+  // One exact host at commit and when its rules change, or null to clear it.
   ConfigureEffects(HostEffectsConfiguration? configuration);
 };
 

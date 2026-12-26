@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "base/callback_list.h"
+#include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/memory/ref_counted.h"
 
@@ -32,6 +34,8 @@ struct EffectsServiceData {
 
 // Borrowed until the next profile mutation. The full registry stays in the browser.
 const HostEffectsConfiguration* GetEffectsForHost(Profile* profile, const std::string& host);
+base::CallbackListSubscription ObserveEffectsChanges(
+    Profile* profile, base::RepeatingCallback<void(const std::string&)> callback);
 }  // namespace arc
 
 #endif  // ARC_COMMON_EFFECTS_BROWSER_H_
