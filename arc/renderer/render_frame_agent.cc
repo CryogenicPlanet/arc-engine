@@ -186,9 +186,8 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     ApplyAdBlockCosmetics();
   }
 
-  void ConfigureEffects(std::vector<mojom::HostEffectsConfigurationPtr> configuration) override {
-    // Original EffectsAgent receiver only swaps its config pointer.
-    effects_ = std::move(configuration);
+  void ConfigureEffects(mojom::HostEffectsConfigurationPtr configuration) override {
+    pending_effects_ = std::move(configuration);
   }
 
   void ApplyAdBlockCosmetics() {
@@ -208,7 +207,9 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void ApplyEffectsAtDocumentStart() {
-    if (!render_frame()->IsMainFrame()) {
+    // Consume once, even if the document doesn't match or a script reenters.
+    auto selected = std::move(document_effects_);
+    if (!selected || !render_frame()->IsMainFrame()) {
       return;
     }
     auto* frame = render_frame()->GetWebFrame();
@@ -216,16 +217,10 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     if (document.IsNull()) {
       return;
     }
-    const std::string host(GURL(document.Url()).host());
-    mojom::HostEffectsConfigurationPtr selected;
-    for (const auto& configuration : effects_) {
-      if (configuration->host == host) {
-        // Scripts can reenter the embedder; keep this invocation's config alive.
-        selected = configuration.Clone();
-        break;
-      }
-    }
-    if (!selected) {
+    const GURL url(document.Url());
+    const url::Origin origin = frame->GetSecurityOrigin();
+    if (!url.SchemeIsHTTPOrHTTPS() || !origin.IsSameOriginWith(url) ||
+        origin.host() != selected->host) {
       return;
     }
     for (const auto& source : selected->stylesheets) {
@@ -234,18 +229,20 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
       InsertStylesheet(source->identifier, source->source);
     }
     auto weak = weak_ptr_factory_.GetWeakPtr();
+    const int document_number = document_number_;
     for (const auto& source : selected->scripts) {
       frame->ExecuteScriptInIsolatedWorld(
           6, blink::WebScriptSource(blink::WebString::FromUtf8(source->source),
                                    blink::WebURL(GURL("arc://effect/" + source->identifier))),
           blink::BackForwardCacheAware::kAllow);
-      if (!weak) {
+      if (!weak || weak->document_number_ != document_number) {
         return;
       }
     }
   }
 
   void DidCreateNewDocument() override {
+    document_effects_ = std::move(pending_effects_);
     form_changed_ = false;
     changed_form_.reset();
     media_played_ = false;
@@ -380,7 +377,8 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     receivers_.Add(this, std::move(receiver));
   }
   std::map<std::string, blink::WebStyleSheetKey> stylesheets_;
-  std::vector<mojom::HostEffectsConfigurationPtr> effects_;
+  mojom::HostEffectsConfigurationPtr pending_effects_;
+  mojom::HostEffectsConfigurationPtr document_effects_;
   scoped_refptr<const subresource_filter::MemoryMappedRuleset> installed_filter_ruleset_;
   bool installed_ad_block_filter_ = false;
   mojo::AssociatedRemote<mojom::RendererHost> host_;

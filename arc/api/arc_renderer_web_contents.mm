@@ -13,7 +13,6 @@
 #include "arc/third_party/compass/media/webkit/common/webkit_player_features.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -29,11 +28,13 @@
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "base/strings/sys_string_conversions.h"
+#include "net/base/net_errors.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 @interface ArcWebContents (RendererCountAccessors)
 @property(nonatomic) int blockedResourceCount;
@@ -73,6 +74,40 @@ class RendererBridge : public content::WebContentsObserver,
 
   void RenderFrameCreated(content::RenderFrameHost* frame) override {
     FrameAgent(frame);
+  }
+
+  void ReadyToCommitNavigation(content::NavigationHandle* navigation) override {
+    // A restored page already has its document. Nested frames never run Boosts.
+    if (!navigation->IsInOutermostMainFrame() || navigation->IsPageActivation() ||
+        navigation->IsSameDocument()) {
+      return;
+    }
+    auto* agent = FrameAgent(navigation->GetRenderFrameHost());
+    if (!agent) {
+      return;
+    }
+
+    // Pick the final destination after redirects. An error or sandboxed page
+    // can have a matching URL without committing the site's origin.
+    const GURL& url = navigation->GetURL();
+    const auto origin = navigation->GetOriginToCommit();
+    mojom::HostEffectsConfigurationPtr selected;
+    if (navigation->GetNetErrorCode() == net::OK && url.SchemeIsHTTPOrHTTPS() &&
+        origin && origin->IsSameOriginWith(url)) {
+      auto* profile = Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+      if (const auto* rule = GetEffectsForHost(profile, origin->host())) {
+        selected = mojom::HostEffectsConfiguration::New();
+        selected->host = origin->host();
+        for (const auto& source : rule->stylesheets) {
+          selected->stylesheets.push_back(mojom::EffectSource::New(source.identifier, source.source));
+        }
+        for (const auto& source : rule->scripts) {
+          selected->scripts.push_back(mojom::EffectSource::New(source.identifier, source.source));
+        }
+      }
+    }
+    // This associated message precedes the commit, including a reset on a miss.
+    agent->ConfigureEffects(std::move(selected));
   }
 
   void RenderFrameDeleted(content::RenderFrameHost* frame) override {
@@ -179,9 +214,6 @@ class RendererBridge : public content::WebContentsObserver,
   explicit RendererBridge(content::WebContents* contents)
       : content::WebContentsObserver(contents),
         content::WebContentsUserData<RendererBridge>(*contents) {
-    effects_subscription_ = ObserveProfileEffectsConfiguration(
-        Profile::FromBrowserContext(contents->GetBrowserContext()),
-        base::BindRepeating(&RendererBridge::EffectsChanged, weak_ptr_factory_.GetWeakPtr()));
     // Also initialize already-live frames when a caller attaches late.
     contents->ForEachRenderFrameHost([this](content::RenderFrameHost* frame) {
       FrameAgent(frame);
@@ -201,14 +233,9 @@ class RendererBridge : public content::WebContentsObserver,
     if (!connection.agent.is_bound() || !connection.agent.is_connected()) {
       connection.agent.reset();
       frame->GetRemoteAssociatedInterfaces()->GetInterface(&connection.agent);
-      ConfigureFrame(frame, connection);
+      ConfigureRendererHost(frame, connection);
     }
     return connection.agent.get();
-  }
-
-  void ConfigureFrame(content::RenderFrameHost* frame, FrameConnection& connection) {
-    ConfigureRendererHost(frame, connection);
-    ConfigureEffectsFrame(connection);
   }
 
   void ConfigureRendererHost(content::RenderFrameHost* frame, FrameConnection& connection) {
@@ -227,40 +254,9 @@ class RendererBridge : public content::WebContentsObserver,
         }, frame->GetGlobalId()));
   }
 
-  void ConfigureEffectsFrame(FrameConnection& connection) {
-    const auto& configuration = GetProfileEffectsConfiguration(
-        Profile::FromBrowserContext(web_contents()->GetBrowserContext()));
-    std::vector<mojom::HostEffectsConfigurationPtr> serialized;
-    for (const auto& [host, rule] : configuration) {
-      auto entry = mojom::HostEffectsConfiguration::New();
-      entry->host = host;
-      for (const auto& source : rule.stylesheets) {
-        entry->stylesheets.push_back(mojom::EffectSource::New(source.identifier, source.source));
-      }
-      for (const auto& source : rule.scripts) {
-        entry->scripts.push_back(mojom::EffectSource::New(source.identifier, source.source));
-      }
-      serialized.push_back(std::move(entry));
-    }
-    connection.agent->ConfigureEffects(std::move(serialized));
-  }
-
-  void EffectsChanged() {
-    web_contents()->ForEachRenderFrameHost([this](content::RenderFrameHost* frame) {
-      const auto it = agents_.find(frame->GetGlobalId());
-      if (it == agents_.end()) {
-        FrameAgent(frame);
-      } else if (frame->IsRenderFrameLive()) {
-        ConfigureEffectsFrame(it->second);
-      }
-    });
-  }
-
   std::map<content::GlobalRenderFrameHostId, FrameConnection> agents_;
   mojo::AssociatedReceiverSet<mojom::RendererHost, content::GlobalRenderFrameHostId> hosts_;
-  base::CallbackListSubscription effects_subscription_;
   int blocked_resource_count_ = 0;
-  base::WeakPtrFactory<RendererBridge> weak_ptr_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
 WEB_CONTENTS_USER_DATA_KEY_IMPL(RendererBridge);
