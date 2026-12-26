@@ -43,6 +43,7 @@
 #include "crypto/hash.h"
 #include "crypto/hmac.h"
 #include "net/base/ip_endpoint.h"
+#include "ui/base/base_window.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/dialog_model.h"
@@ -139,7 +140,8 @@ std::u16string WhatItWants(const AgentApp* app) {
 }
 
 // The ArcMod window in front, whichever profile it has. Chrome looks for a browser of the profile used last instead, and
-// refuses without asking if there's none, such as with only an incognito window.
+// refuses without asking if there's none, such as with only an incognito window. If every window is minimized, it's the
+// one used last: the question is on the screen by itself, and goes over the window when that comes back.
 NSWindow* FrontWindow() {
   for (NSWindow* window in NSApp.orderedWindows) {
     if (window.visible && window.canBecomeMainWindow && !window.parentWindow && !window.sheetParent &&
@@ -147,7 +149,15 @@ NSWindow* FrontWindow() {
       return window;
     }
   }
-  return nil;
+  NSWindow* minimized = nil;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&minimized](BrowserWindowInterface* browser) {
+    ui::BaseWindow* window = browser->GetWindow();
+    if (browser->GetType() == BrowserWindowInterface::TYPE_NORMAL && window && window->IsMinimized()) {
+      minimized = window->GetNativeWindow().GetNativeNSWindow();
+    }
+    return !minimized;
+  });
+  return minimized;
 }
 
 // Where the setting can open. Without one, Navigate() would make a window that Arc doesn't know.
@@ -177,7 +187,9 @@ class Question : public ui::DialogModelDelegate {
   // |app| is null if ArcMod doesn't know the program.
   static void Ask(const AgentApp* app, bool can_remember, base::OnceCallback<void(Choice)> answer) {
     NSWindow* window = FrontWindow();
-    [window makeKeyWindow];
+    if (!window.miniaturized) {
+      [window makeKeyWindow];
+    }
     auto owned = std::make_unique<Question>(app, std::move(answer));
     Question* question = owned.get();
     ui::DialogModel::Builder builder(std::move(owned));

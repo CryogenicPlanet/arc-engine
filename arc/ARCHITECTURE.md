@@ -87,9 +87,10 @@ Dialogs that belong to a window (`CreateBrowserModalDialogViews`) are sheets on 
 With remote debugging on in `chrome://inspect`, ArcMod asks about every connection. For an app in the list in
 `arc_agent_identity.mm` the question also has "Always Allow", and then that app connects without it.
 
-- **Where it asks.** Over the ArcMod window in front, whichever profile it has, or in a window of its own if there's none
-  that can take it (Little Arc can't). Chrome's own dialog needs a window of the profile used last. With only an incognito
-  window it refused every connection without asking.
+- **Where it asks.** Over the ArcMod window in front, whichever profile it has, or in a window of its own if there's
+  none that can take it (Little Arc can't). If every window is minimized, it waits on the screen for the one used last.
+  Chrome's own dialog needs a window of the profile used last. With only an incognito window it refused every connection
+  without asking.
 - **Who it is.** From the connection's port to the one process that has its other end open, then up its parents. Each
   one's running code is checked against the known apps' signatures by audit token, so a process ID that's used again
   doesn't matter. Names and paths don't count. The nearest known app is the one that's asking, also when another one
