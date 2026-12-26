@@ -61,6 +61,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     frame->GetAssociatedInterfaceRegistry()->AddInterface<mojom::RenderFrameAgent>(
         base::BindRepeating(&RenderFrameAgent::Bind, base::Unretained(this)));
     blink::SetArcProtectedMediaCallback(&RenderFrameAgent::OnProtectedMedia);
+    InheritInitialPopupEffects(frame->GetWebFrame());
   }
 
   // One refused license is a failure, unless something plays soon after: players ask for several qualities at once, and
@@ -187,7 +188,34 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void ConfigureEffects(mojom::HostEffectsConfigurationPtr configuration) override {
-    pending_effects_ = std::move(configuration);
+    effects_ = std::move(configuration);
+  }
+
+  // window.open() can write the initial document synchronously, before the
+  // browser can send anything. Reuse only a local top-level opener's already
+  // selected rule. The popup must still match its host before applying it.
+  void InheritInitialPopupEffects(blink::WebLocalFrame* frame) {
+    if (frame->IsProvisional() || !frame->IsOutermostMainFrame()) {
+      return;
+    }
+    auto* opener = frame->Opener();
+    auto* loader = frame->GetDocumentLoader();
+    if (!opener || !opener->IsWebLocalFrame() || !opener->IsOutermostMainFrame() ||
+        !loader || loader->HasLoadedNonInitialEmptyDocument()) {
+      return;
+    }
+    auto* local = opener->ToWebLocalFrame();
+    auto* source = content::RenderFrame::FromWebFrame(local);
+    auto* reference = source ? static_cast<FrameAgentReference*>(source->GetUserData(&kFrameAgentKey)) : nullptr;
+    if (!reference || !reference->agent || !reference->agent->effects_ ||
+        local->GetDocument().IsNull()) {
+      return;
+    }
+    const GURL url(local->GetDocument().Url());
+    const auto& rule = reference->agent->effects_;
+    if (url.SchemeIsHTTPOrHTTPS() && url.host() == rule->host) {
+      ConfigureEffects(rule.Clone());
+    }
   }
 
   void ApplyAdBlockCosmetics() {
@@ -207,9 +235,9 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void ApplyEffectsAtDocumentStart() {
-    // Consume once, even if the document doesn't match or a script reenters.
-    auto selected = std::move(document_effects_);
-    if (!selected || !render_frame()->IsMainFrame()) {
+    // document.open() can create another root, and a javascript: result
+    // can replace the document, both without another browser commit.
+    if (!effects_ || !render_frame()->IsMainFrame()) {
       return;
     }
     auto* frame = render_frame()->GetWebFrame();
@@ -220,9 +248,11 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     const GURL url(document.Url());
     const url::Origin origin = frame->GetSecurityOrigin();
     if (!url.SchemeIsHTTPOrHTTPS() || !origin.IsSameOriginWith(url) ||
-        origin.host() != selected->host) {
+        origin.host() != effects_->host) {
       return;
     }
+    // A script may reenter and replace the frame's configuration.
+    auto selected = effects_.Clone();
     for (const auto& source : selected->stylesheets) {
       // Direct CSS and profile Boosts use the same original frame-local helper
       // and identifier map (0x43a9608), including replacement/removal collisions.
@@ -242,7 +272,6 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void DidCreateNewDocument() override {
-    document_effects_ = std::move(pending_effects_);
     form_changed_ = false;
     changed_form_.reset();
     media_played_ = false;
@@ -377,8 +406,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     receivers_.Add(this, std::move(receiver));
   }
   std::map<std::string, blink::WebStyleSheetKey> stylesheets_;
-  mojom::HostEffectsConfigurationPtr pending_effects_;
-  mojom::HostEffectsConfigurationPtr document_effects_;
+  mojom::HostEffectsConfigurationPtr effects_;
   scoped_refptr<const subresource_filter::MemoryMappedRuleset> installed_filter_ruleset_;
   bool installed_ad_block_filter_ = false;
   mojo::AssociatedRemote<mojom::RendererHost> host_;
