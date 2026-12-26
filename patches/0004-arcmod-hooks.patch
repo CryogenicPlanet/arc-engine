@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..b11499dc98
+index 0000000000..ea864c0878
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,502 @@
+@@ -0,0 +1,536 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -19,6 +19,7 @@ index 0000000000..b11499dc98
 +#include <utility>
 +#include <vector>
 +
++#include "base/callback_list.h"
 +#include "base/files/file_path.h"
 +#include "base/functional/callback.h"
 +#include "base/functional/callback_helpers.h"
@@ -26,6 +27,8 @@ index 0000000000..b11499dc98
 +#include "base/memory/weak_ptr.h"
 +#include "base/no_destructor.h"
 +#include "base/time/time.h"
++#include "base/types/expected.h"
++#include "base/values.h"
 +#include "chrome/browser/devtools/devtools_dock_side.h"
 +#include "content/public/browser/devtools_manager_delegate.h"
 +#include "content/public/browser/page_navigator.h"
@@ -184,6 +187,37 @@ index 0000000000..b11499dc98
 +using AppBrowsersHook = base::RepeatingCallback<std::vector<AppBrowser>()>;
 +inline AppBrowsersHook& GetAppBrowsersHook() {
 +  static base::NoDestructor<AppBrowsersHook> hook;
++  return *hook;
++}
++
++// ArcMod's own actions, asked for over an allowed debugging connection
++// (ArcMod.call). `arguments` is a JSON object. `wanted` says whether the
++// connection still waits for the answer: not once it ended or the time is up.
++// `done` takes a result or a sentence that says what went wrong, and does
++// nothing if nobody waits. The hook may close anything, also the connection.
++using AgentAnswer = base::expected<base::DictValue, std::string>;
++using AgentCallHook =
++    base::RepeatingCallback<void(const std::string& name,
++                                 const std::string& arguments,
++                                 base::RepeatingCallback<bool()> wanted,
++                                 base::OnceCallback<void(AgentAnswer)> done)>;
++inline AgentCallHook& GetAgentCallHook() {
++  static base::NoDestructor<AgentCallHook> hook;
++  return *hook;
++}
++// The most that a call's arguments, its result or an event may take as JSON.
++inline constexpr size_t kMaxAgentMessage = 1024 * 1024;
++
++// The connections that asked for ArcMod.changed.
++using AgentEventListeners = base::RepeatingCallbackList<
++    void(const std::string& name, const base::DictValue& data)>;
++inline AgentEventListeners& GetAgentEventListeners() {
++  static base::NoDestructor<AgentEventListeners> listeners;
++  return *listeners;
++}
++// Runs after one is added or removed, also while its connection ends.
++inline base::RepeatingClosure& GetAgentEventListenersChangedHook() {
++  static base::NoDestructor<base::RepeatingClosure> hook;
 +  return *hook;
 +}
 +

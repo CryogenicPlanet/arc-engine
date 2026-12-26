@@ -1,3 +1,67 @@
+diff --git a/chrome/browser/devtools/BUILD.gn b/chrome/browser/devtools/BUILD.gn
+index 6cab394b73..d8e7be95fc 100644
+--- a/chrome/browser/devtools/BUILD.gn
++++ b/chrome/browser/devtools/BUILD.gn
+@@ -29,6 +29,8 @@ if (enable_devtools_frontend) {
+   _protocol_generated += [
+     "protocol/ads.cc",
+     "protocol/ads.h",
++    "protocol/arc_mod.cc",
++    "protocol/arc_mod.h",
+     "protocol/autofill.cc",
+     "protocol/autofill.h",
+     "protocol/extensions.cc",
+@@ -77,6 +79,8 @@ action("concatenate_protocols") {
+   outputs = [ output_file ]
+ 
+   args = [ rebase_path(_blink_protocol_path, root_build_dir) ]
++  inputs += [ "arcmod_protocol.pdl" ]
++  args += [ rebase_path("arcmod_protocol.pdl", root_build_dir) ]
+   if (is_chromeos) {
+     inputs += [ "cros_protocol.pdl" ]
+     args += [ rebase_path("cros_protocol.pdl", root_build_dir) ]
+@@ -504,6 +508,8 @@ static_library("devtools") {
+       "devtools_navigation_throttle.h",
+       "protocol/ads_handler.cc",
+       "protocol/ads_handler.h",
++      "protocol/arc_mod_handler.cc",
++      "protocol/arc_mod_handler.h",
+       "protocol/browser_handler.cc",
+       "protocol/browser_handler.h",
+       "protocol/cast_handler.cc",
+diff --git a/chrome/browser/devtools/arcmod_protocol.pdl b/chrome/browser/devtools/arcmod_protocol.pdl
+new file mode 100644
+index 0000000000..8f352e7e84
+--- /dev/null
++++ b/chrome/browser/devtools/arcmod_protocol.pdl
+@@ -0,0 +1,27 @@
++# Copyright 2026 ArcMod.
++
++version
++  major 1
++  minor 0
++
++# ArcMod's own actions, for a connection that the person allowed. The engine
++# only passes them on: ArcMod has the list, with arguments, results and events.
++experimental domain ArcMod
++  # Asks ArcMod to do or tell something.
++  command call
++    parameters
++      string name
++      optional object arguments
++    returns
++      object result
++
++  # Starts ArcMod.changed for this session.
++  command enable
++
++  # Stops it.
++  command disable
++
++  event changed
++    parameters
++      string name
++      object data
 diff --git a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
 index a1bbacbb6a..3bf1be5a91 100644
 --- a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
@@ -46,25 +110,75 @@ index 757f303499..74f7249a3e 100644
  
    void DevicesAvailable(
 diff --git a/chrome/browser/devtools/chrome_devtools_session.cc b/chrome/browser/devtools/chrome_devtools_session.cc
-index eabf1e5e3b..36f635e4f7 100644
+index eabf1e5e3b..6561ad20bb 100644
 --- a/chrome/browser/devtools/chrome_devtools_session.cc
 +++ b/chrome/browser/devtools/chrome_devtools_session.cc
-@@ -113,7 +113,9 @@ ChromeDevToolsSession::ChromeDevToolsSession(
+@@ -14,6 +14,7 @@
+ #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
+ #include "chrome/browser/devtools/features.h"
+ #include "chrome/browser/devtools/protocol/ads_handler.h"
++#include "chrome/browser/devtools/protocol/arc_mod_handler.h"
+ #include "chrome/browser/devtools/protocol/autofill_handler.h"
+ #include "chrome/browser/devtools/protocol/browser_handler.h"
+ #include "chrome/browser/devtools/protocol/cast_handler.h"
+@@ -109,11 +110,20 @@ ChromeDevToolsSession::ChromeDevToolsSession(
+     emulation_handler_ =
+         std::make_unique<EmulationHandler>(agent_host, dispatcher());
+   }
++  // ArcMod: a connection that the person allowed, at the browser itself.
++  const bool is_allowed_browser_connection =
++      channel->GetClient()->IsAllowedDebuggingConnection() &&
++      agent_host->GetType() == content::DevToolsAgentHost::kTypeBrowser;
+   if (IsDomainAvailableToUntrustedClient<TargetHandler>() ||
        channel->GetClient()->IsTrusted()) {
      target_handler_ = std::make_unique<TargetHandler>(
          dispatcher(), channel->GetClient()->IsTrusted(),
 -        channel->GetClient()->MayReadLocalFiles());
 +        channel->GetClient()->MayReadLocalFiles(),
-+        channel->GetClient()->IsAllowedDebuggingConnection() &&
-+            agent_host->GetType() == content::DevToolsAgentHost::kTypeBrowser);
++        is_allowed_browser_connection);
++  }
++  if (is_allowed_browser_connection &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    arcmod_handler_ = std::make_unique<ArcModHandler>(dispatcher());
    }
    if (IsDomainAvailableToUntrustedClient<BrowserHandler>() ||
        channel->GetClient()->IsTrusted()) {
+diff --git a/chrome/browser/devtools/chrome_devtools_session.h b/chrome/browser/devtools/chrome_devtools_session.h
+index f703912a1b..50fbc487f2 100644
+--- a/chrome/browser/devtools/chrome_devtools_session.h
++++ b/chrome/browser/devtools/chrome_devtools_session.h
+@@ -15,6 +15,7 @@ class DevToolsAgentHostClientChannel;
+ }  // namespace content
+ 
+ class AdsHandler;
++class ArcModHandler;
+ class AutofillHandler;
+ class EmulationHandler;
+ class BrowserHandler;
+@@ -43,6 +44,7 @@ class ChromeDevToolsSession : public ChromeDevToolsSessionBase {
+ 
+  private:
+   std::unique_ptr<AdsHandler> ads_handler_;
++  std::unique_ptr<ArcModHandler> arcmod_handler_;
+   std::unique_ptr<AutofillHandler> autofill_handler_;
+   std::unique_ptr<ExtensionsHandler> extensions_handler_;
+   std::unique_ptr<BrowserHandler> browser_handler_;
 diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
-index d773e68097..7dfbca2513 100644
+index d773e68097..5b56233067 100644
 --- a/chrome/browser/devtools/inspector_protocol_config.json
 +++ b/chrome/browser/devtools/inspector_protocol_config.json
-@@ -23,7 +23,7 @@
+@@ -10,6 +10,10 @@
+                 "domain": "Ads",
+                 "include": [ "getAdMetrics" ]
+             },
++            {
++                "domain": "ArcMod",
++                "async": [ "call" ]
++            },
+             {
+                 "domain": "Page",
+                 "include": [ "enable", "disable", "setAdBlockingEnabled", "getInstallabilityErrors", "getManifestIcons", "printToPDF", "getAppId", "getSubApps", "getSiblingSubApps", "setSPCTransactionMode", "setRPHRegistrationMode", "getAnnotatedPageContent" ],
+@@ -23,7 +27,7 @@
              },
              {
                  "domain": "Target",
@@ -73,6 +187,184 @@ index d773e68097..7dfbca2513 100644
                  "include_events": []
              },
              {
+diff --git a/chrome/browser/devtools/protocol/arc_mod_handler.cc b/chrome/browser/devtools/protocol/arc_mod_handler.cc
+new file mode 100644
+index 0000000000..c1500cbbe7
+--- /dev/null
++++ b/chrome/browser/devtools/protocol/arc_mod_handler.cc
+@@ -0,0 +1,117 @@
++// Copyright 2026 ArcMod.
++
++#include "chrome/browser/devtools/protocol/arc_mod_handler.h"
++
++#include <optional>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/json/json_writer.h"
++#include "base/location.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++
++namespace {
++
++// ArcMod gives an action up long before.
++constexpr base::TimeDelta kTimeLimit = base::Seconds(30);
++
++}  // namespace
++
++ArcModHandler::ArcModHandler(protocol::UberDispatcher* dispatcher)
++    : frontend_(dispatcher->channel()) {
++  protocol::ArcMod::Dispatcher::wire(dispatcher, this);
++}
++
++ArcModHandler::~ArcModHandler() {
++  Disable();
++}
++
++void ArcModHandler::Call(const std::string& name,
++                         std::unique_ptr<base::DictValue> arguments,
++                         std::unique_ptr<CallCallback> callback) {
++  std::optional<std::string> json =
++      arguments ? base::WriteJson(*arguments) : "{}";
++  // There's none if it's nested too deeply.
++  if (!json || name.size() + json->size() > arcmod::kMaxAgentMessage) {
++    callback->sendFailure(protocol::Response::ServerError("Too large"));
++    return;
++  }
++  const int call = ++last_call_;
++  calls_[call] = std::move(callback);
++  // In a task of its own, because what ArcMod does may end this session.
++  auto tasks = base::SequencedTaskRunner::GetCurrentDefault();
++  tasks->PostTask(FROM_HERE, base::BindOnce(&ArcModHandler::Start,
++                                            weak_factory_.GetWeakPtr(), call,
++                                            name, std::move(*json)));
++  tasks->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(&ArcModHandler::Answer, weak_factory_.GetWeakPtr(), call,
++                     base::unexpected("ArcMod didn't answer")),
++      kTimeLimit);
++}
++
++protocol::Response ArcModHandler::Enable() {
++  if (!events_) {
++    events_ = arcmod::GetAgentEventListeners().Add(base::BindRepeating(
++        &ArcModHandler::SendChanged, base::Unretained(this)));
++    if (auto& changed = arcmod::GetAgentEventListenersChangedHook()) {
++      changed.Run();
++    }
++  }
++  return protocol::Response::Success();
++}
++
++protocol::Response ArcModHandler::Disable() {
++  if (events_) {
++    events_ = {};
++    if (auto& changed = arcmod::GetAgentEventListenersChangedHook()) {
++      changed.Run();
++    }
++  }
++  return protocol::Response::Success();
++}
++
++// static
++bool ArcModHandler::Waits(base::WeakPtr<ArcModHandler> handler, int call) {
++  return handler && handler->calls_.contains(call);
++}
++
++void ArcModHandler::Start(int call,
++                          const std::string& name,
++                          const std::string& arguments) {
++  if (!calls_.contains(call)) {
++    return;  // The time was up before its turn came.
++  }
++  // A copy: ArcMod may replace the hook while it runs.
++  const arcmod::AgentCallHook hook = arcmod::GetAgentCallHook();
++  if (!hook) {
++    Answer(call, base::unexpected("ArcMod's actions aren't available"));
++    return;
++  }
++  hook.Run(name, arguments,
++           base::BindRepeating(&ArcModHandler::Waits,
++                               weak_factory_.GetWeakPtr(), call),
++           base::BindOnce(&ArcModHandler::Answer, weak_factory_.GetWeakPtr(),
++                          call));
++  // This session may be gone now.
++}
++
++void ArcModHandler::Answer(int call, arcmod::AgentAnswer answer) {
++  auto waiting = calls_.extract(call);
++  if (!waiting) {
++    return;
++  }
++  if (answer.has_value()) {
++    waiting.mapped()->sendSuccess(
++        std::make_unique<base::DictValue>(std::move(*answer)));
++  } else {
++    waiting.mapped()->sendFailure(
++        protocol::Response::ServerError(std::move(answer).error()));
++  }
++}
++
++void ArcModHandler::SendChanged(const std::string& name,
++                                const base::DictValue& data) {
++  frontend_.Changed(name, std::make_unique<base::DictValue>(data.Clone()));
++}
+diff --git a/chrome/browser/devtools/protocol/arc_mod_handler.h b/chrome/browser/devtools/protocol/arc_mod_handler.h
+new file mode 100644
+index 0000000000..669559c841
+--- /dev/null
++++ b/chrome/browser/devtools/protocol/arc_mod_handler.h
+@@ -0,0 +1,49 @@
++// Copyright 2026 ArcMod.
++
++#ifndef CHROME_BROWSER_DEVTOOLS_PROTOCOL_ARC_MOD_HANDLER_H_
++#define CHROME_BROWSER_DEVTOOLS_PROTOCOL_ARC_MOD_HANDLER_H_
++
++#include <map>
++#include <memory>
++#include <string>
++
++#include "base/callback_list.h"
++#include "base/memory/weak_ptr.h"
++#include "base/values.h"
++#include "chrome/browser/arcmod/arcmod_hooks.h"
++#include "chrome/browser/devtools/protocol/arc_mod.h"
++
++// Passes ArcMod.call on to ArcMod, and ArcMod.changed back. It's only made for
++// connections that may use them (ChromeDevToolsSession), and its end is the end
++// of what they asked for.
++class ArcModHandler final : public protocol::ArcMod::Backend {
++ public:
++  explicit ArcModHandler(protocol::UberDispatcher* dispatcher);
++
++  ArcModHandler(const ArcModHandler&) = delete;
++  ArcModHandler& operator=(const ArcModHandler&) = delete;
++
++  ~ArcModHandler() override;
++
++ private:
++  // protocol::ArcMod::Backend:
++  void Call(const std::string& name,
++            std::unique_ptr<base::DictValue> arguments,
++            std::unique_ptr<CallCallback> callback) override;
++  protocol::Response Enable() override;
++  protocol::Response Disable() override;
++
++  static bool Waits(base::WeakPtr<ArcModHandler> handler, int call);
++  void Start(int call, const std::string& name, const std::string& arguments);
++  void Answer(int call, arcmod::AgentAnswer answer);
++  void SendChanged(const std::string& name, const base::DictValue& data);
++
++  protocol::ArcMod::Frontend frontend_;
++  // The calls without an answer yet.
++  std::map<int, std::unique_ptr<CallCallback>> calls_;
++  int last_call_ = 0;
++  base::CallbackListSubscription events_;
++  base::WeakPtrFactory<ArcModHandler> weak_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_DEVTOOLS_PROTOCOL_ARC_MOD_HANDLER_H_
 diff --git a/chrome/browser/devtools/protocol/target_handler.h b/chrome/browser/devtools/protocol/target_handler.h
 index afdcf3d545..64779182b5 100644
 --- a/chrome/browser/devtools/protocol/target_handler.h
@@ -282,19 +574,53 @@ index 54dca77bf7..08c93e0cd4 100644
    // Apple's documentation [1] recommends accessing the keychain on a worker
    // thread. [1]
 diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
-index 1814a95350..638b66e910 100644
+index 1814a95350..b7c60196de 100644
 --- a/content/browser/devtools/devtools_http_handler.cc
 +++ b/content/browser/devtools/devtools_http_handler.cc
-@@ -371,6 +371,8 @@ class DevToolsAgentHostClientImpl : public DevToolsAgentHostClient {
+@@ -347,12 +347,14 @@ class DevToolsAgentHostClientImpl : public DevToolsAgentHostClient {
+       ServerWrapper* server_wrapper,
+       int connection_id,
+       scoped_refptr<DevToolsAgentHost> agent_host,
+-      const net::IPEndPoint& peer_address)
++      const net::IPEndPoint& peer_address,
++      bool allowed_by_user = false)
+       : task_runner_(std::move(task_runner)),
+         server_wrapper_(server_wrapper),
+         connection_id_(connection_id),
+         agent_host_(agent_host),
+-        peer_address_(peer_address) {
++        peer_address_(peer_address),
++        allowed_by_user_(allowed_by_user) {
+     CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+     // TODO(dgozman): handle return value of AttachClient.
+     agent_host_->AttachClient(this);
+@@ -371,6 +373,8 @@ class DevToolsAgentHostClientImpl : public DevToolsAgentHostClient {
              .peer_address = peer_address_};
    }
  
-+  bool IsAllowedDebuggingConnection() override { return true; }
++  bool IsAllowedDebuggingConnection() override { return allowed_by_user_; }
 +
    void AgentHostClosed(DevToolsAgentHost* agent_host) override {
      CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
      CHECK(agent_host == agent_host_.get(), base::NotFatalUntil::M159);
-@@ -882,6 +884,20 @@ void DevToolsHttpHandler::OnWebSocketRequest(
+@@ -410,6 +414,7 @@ class DevToolsAgentHostClientImpl : public DevToolsAgentHostClient {
+   const int connection_id_;
+   scoped_refptr<DevToolsAgentHost> agent_host_;
+   const net::IPEndPoint peer_address_;
++  const bool allowed_by_user_;
+ };
+ 
+ static bool TimeComparator(scoped_refptr<DevToolsAgentHost> host1,
+@@ -843,7 +848,7 @@ void DevToolsHttpHandler::HandleDebuggingApproval(
+     connection_to_client_[connection_id] =
+         std::make_unique<DevToolsAgentHostClientImpl>(
+             thread_->task_runner(), server_wrapper_.get(), connection_id,
+-            browser_agent, request.peer);
++            browser_agent, request.peer, /*allowed_by_user=*/true);
+     AcceptWebSocket(connection_id, request);
+   } else {
+     Send403(connection_id, "Connection rejected");
+@@ -882,6 +887,20 @@ void DevToolsHttpHandler::OnWebSocketRequest(
        DevToolsAgentHost::RemoteDebuggingServerMode::kWithApprovalOnly) {
      if (base::StartsWith(request.path, kBrowserUrlPrefix,
                           base::CompareCase::SENSITIVE)) {
@@ -315,7 +641,7 @@ index 1814a95350..638b66e910 100644
        delegate_->AcceptDebugging(
            base::BindOnce(&DevToolsHttpHandler::HandleDebuggingApproval,
                           weak_factory_.GetWeakPtr(), connection_id, request));
-@@ -945,6 +961,7 @@ void DevToolsHttpHandler::OnWebSocketMessage(int connection_id,
+@@ -945,6 +964,7 @@ void DevToolsHttpHandler::OnWebSocketMessage(int connection_id,
  }
  
  void DevToolsHttpHandler::OnClose(int connection_id) {
@@ -323,7 +649,7 @@ index 1814a95350..638b66e910 100644
    auto removed_count = connection_to_client_.erase(connection_id);
    if (delegate_ && removed_count > 0 &&
        mode_ ==
-@@ -953,6 +970,18 @@ void DevToolsHttpHandler::OnClose(int connection_id) {
+@@ -953,6 +973,18 @@ void DevToolsHttpHandler::OnClose(int connection_id) {
    }
  }
  
@@ -694,17 +1020,18 @@ index 429925cb53..c4dab1ff7d 100644
 +
  }  // namespace content
 diff --git a/content/public/browser/devtools_agent_host_client.h b/content/public/browser/devtools_agent_host_client.h
-index 058178b317..01b2b38505 100644
+index 058178b317..9afc414980 100644
 --- a/content/public/browser/devtools_agent_host_client.h
 +++ b/content/public/browser/devtools_agent_host_client.h
-@@ -88,6 +88,11 @@ class CONTENT_EXPORT DevToolsAgentHostClient {
+@@ -88,6 +88,12 @@ class CONTENT_EXPORT DevToolsAgentHostClient {
    // Returns transport type and peer endpoint metadata for remote debugging
    // clients.
    virtual PeerMetadata GetPeerMetadata();
 +
-+  // ArcMod: whether it's a connection to the remote debugging server, which the
-+  // person allowed, or a session in one. Unlike with IsTrusted() and
-+  // GetPeerMetadata(), a page that it exposed the protocol to doesn't count.
++  // ArcMod: whether it's a connection to the remote debugging server that the
++  // person allowed when it asked, or a session in one. Unlike with IsTrusted()
++  // and GetPeerMetadata(), a page that it exposed the protocol to doesn't count.
++  // Nor does a port from the command line, where nobody is asked.
 +  virtual bool IsAllowedDebuggingConnection();
  };
  
