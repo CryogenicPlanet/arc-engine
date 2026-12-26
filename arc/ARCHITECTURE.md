@@ -150,6 +150,8 @@ protocol to, which Chromium trusts (`IsAllowedDebuggingConnection()`).
   is in full screen, it goes on the ordinary desktop, and macOS stays where it is. If the app is hidden, it waits until the
   person shows the app again: macOS would show all windows with it. Its first tab is shown, because the window opens with
   the command bar and nothing else. It closes when its last tab does, if that one is an agent's or was opened from one.
+- **Focus.** Input over DevTools makes a page believe that it has the focus, also in the background. When the last session
+  that sent it input ends, `InputHandler::EndFocusForInput()` tells it the truth.
 - **Not known here.** Which Space a window shows. If it shows no page, `front` can name the wrong one of its profiles. A tab
   for a profile whose Space isn't shown goes to the Space that is.
 

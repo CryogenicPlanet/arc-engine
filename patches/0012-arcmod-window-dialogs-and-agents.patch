@@ -374,6 +374,170 @@ index 107e08a782..0a6e60d7e7 100644
    raw_ptr<DevToolsManagerDelegate> delegate_;
    std::unique_ptr<DevToolsSocketFactory> socket_factory_;
    base::WeakPtrFactory<DevToolsHttpHandler> weak_factory_{this};
+diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browser/devtools/protocol/input_handler.cc
+index a769abea2a..c5450dfad0 100644
+--- a/content/browser/devtools/protocol/input_handler.cc
++++ b/content/browser/devtools/protocol/input_handler.cc
+@@ -15,10 +15,13 @@
+ 
+ #include "base/check.h"
+ #include "base/check_deref.h"
++#include "base/command_line.h"
++#include "base/containers/flat_set.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -62,6 +65,12 @@ namespace content::protocol {
+ 
+ namespace {
+ 
++// ArcMod: the handlers whose page may only believe that it has the focus.
++base::flat_set<InputHandler*>& HandlersWithFocusedPage() {
++  static base::NoDestructor<base::flat_set<InputHandler*>> handlers;
++  return *handlers;
++}
++
+ gfx::PointF CssPixelsToPointF(double x, double y, float scale_factor) {
+   return gfx::PointF(x * scale_factor, y * scale_factor);
+ }
+@@ -722,7 +731,7 @@ class InputHandler::InputInjector
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    owner_->FocusForInput(widget_host_.get());
+     input_queued_ = false;
+     pending_mouse_callbacks_.push_back(std::move(callback));
+     // This may destroy the injector if the events get discarded.
+@@ -762,7 +771,7 @@ class InputHandler::InputInjector
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    owner_->FocusForInput(widget_host_.get());
+     input_queued_ = false;
+     pending_mouse_callbacks_.push_back(std::move(callback));
+     // This may destroy the injector if the events get discarded.
+@@ -787,7 +796,7 @@ class InputHandler::InputInjector
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    owner_->FocusForInput(widget_host_.get());
+     input_queued_ = false;
+     pending_key_callbacks_.push_back(std::move(callback));
+     ui::LatencyInfo latency;
+@@ -818,7 +827,7 @@ class InputHandler::InputInjector
+       return;
+     }
+ 
+-    widget_host_->Focus();
++    owner_->FocusForInput(widget_host_.get());
+     widget_host_->GetTouchEmulator(/*create_if_necessary=*/true)
+         ->Enable(input::TouchEmulator::Mode::kInjectingTouchEvents,
+                  ui::GestureProviderConfigType::CURRENT_PLATFORM);
+@@ -1155,7 +1164,9 @@ InputHandler::InputHandler(bool allow_file_access,
+       allow_file_access_(allow_file_access),
+       allow_sending_input_to_browser_(allow_sending_input_to_browser) {}
+ 
+-InputHandler::~InputHandler() = default;
++InputHandler::~InputHandler() {
++  HandlersWithFocusedPage().erase(this);
++}
+ 
+ // static
+ std::vector<InputHandler*> InputHandler::ForAgentHost(
+@@ -1188,8 +1199,42 @@ void InputHandler::Wire(UberDispatcher* dispatcher) {
+   Input::Dispatcher::wire(dispatcher, this);
+ }
+ 
++void InputHandler::FocusForInput(RenderWidgetHostImpl* widget_host) {
++  widget_host->Focus();
++  if (web_contents_ &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    focused_for_input_ = web_contents_->GetOutermostWebContents()->GetWeakPtr();
++    HandlersWithFocusedPage().insert(this);
++  }
++}
++
++void InputHandler::EndFocusForInput() {
++  HandlersWithFocusedPage().erase(this);
++  const base::WeakPtr<WebContents> page = std::move(focused_for_input_);
++  if (!page) {
++    return;
++  }
++  for (const InputHandler* other : HandlersWithFocusedPage()) {
++    if (other->focused_for_input_.get() == page.get()) {
++      return;
++    }
++  }
++  auto* contents = static_cast<WebContentsImpl*>(page.get());
++  RenderWidgetHostView* view = contents->GetPrimaryMainFrame()->GetView();
++  // This one asks for the view's focus and for the window's, which HasFocus()
++  // may not do on a Mac.
++  if (view && view->CanBePointerLocked()) {
++    return;
++  }
++  if (RenderWidgetHostImpl* widget_host =
++          contents->GetRenderWidgetHostWithPageFocus()) {
++    widget_host->Blur();
++  }
++}
++
+ Response InputHandler::Disable() {
+   ClearInputState();
++  EndFocusForInput();
+   scoped_ignore_input_events_.reset();
+   ignore_input_events_ = false;
+   pointer_ids_.clear();
+@@ -1311,7 +1356,7 @@ void InputHandler::InsertText(const std::string& text,
+   base::OnceClosure closure =
+       base::BindOnce(&InsertTextCallback::sendSuccess, std::move(callback));
+ 
+-  widget_host->Focus();
++  FocusForInput(widget_host);
+   widget_host->GetWidgetInputHandler()->ImeCommitText(
+       text16, std::vector<ui::ImeTextSpan>(), gfx::Range::InvalidRange(), 0,
+       /*target_dom_node_id=*/blink::DOMNodeIdType(), std::move(closure));
+@@ -1364,7 +1409,7 @@ void InputHandler::ImeSetComposition(
+   auto on_complete = base::IgnoreArgs<const gfx::Range&>(base::BindOnce(
+       &ImeSetCompositionCallback::sendSuccess, std::move(callback)));
+ 
+-  widget_host->Focus();
++  FocusForInput(widget_host);
+ 
+   widget_host->GetWidgetInputHandler()->ImeSetComposition(
+       text16, std::vector<ui::ImeTextSpan>(), replacement_range,
+diff --git a/content/browser/devtools/protocol/input_handler.h b/content/browser/devtools/protocol/input_handler.h
+index 4c25a8c1c2..841050db87 100644
+--- a/content/browser/devtools/protocol/input_handler.h
++++ b/content/browser/devtools/protocol/input_handler.h
+@@ -341,6 +341,11 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+                         std::unique_ptr<DispatchMouseEventCallback> callback);
+ 
+   void ClearInputState();
++  // ArcMod: input makes the page believe that it has the focus, also in the
++  // background. The page learns the truth when the last session that sent it
++  // input ends.
++  void FocusForInput(RenderWidgetHostImpl* widget_host);
++  void EndFocusForInput();
+   bool PointIsWithinContents(gfx::PointF point) const;
+   InputInjector* EnsureInjector(RenderWidgetHostImpl* widget_host);
+ 
+@@ -351,6 +356,8 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+   raw_ptr<RenderFrameHostImpl> host_ = nullptr;
+   // WebContents associated with the |host_|.
+   raw_ptr<WebContentsImpl> web_contents_ = nullptr;
++  // ArcMod: the page that FocusForInput() was last used for.
++  base::WeakPtr<WebContents> focused_for_input_;
+   std::unique_ptr<Input::Frontend> frontend_;
+   base::flat_set<std::unique_ptr<InputInjector>, base::UniquePtrComparator>
+       injectors_;
 diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
 index ab929ab0fc..0df4cbc811 100644
 --- a/content/browser/devtools/protocol/target_handler.cc
