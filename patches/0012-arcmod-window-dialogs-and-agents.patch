@@ -46,7 +46,7 @@ index 757f303499..74f7249a3e 100644
  
    void DevicesAvailable(
 diff --git a/chrome/browser/devtools/chrome_devtools_session.cc b/chrome/browser/devtools/chrome_devtools_session.cc
-index eabf1e5e3b..f5fc541650 100644
+index eabf1e5e3b..36f635e4f7 100644
 --- a/chrome/browser/devtools/chrome_devtools_session.cc
 +++ b/chrome/browser/devtools/chrome_devtools_session.cc
 @@ -113,7 +113,9 @@ ChromeDevToolsSession::ChromeDevToolsSession(
@@ -55,7 +55,7 @@ index eabf1e5e3b..f5fc541650 100644
          dispatcher(), channel->GetClient()->IsTrusted(),
 -        channel->GetClient()->MayReadLocalFiles());
 +        channel->GetClient()->MayReadLocalFiles(),
-+        channel->GetClient()->IsTrusted() &&
++        channel->GetClient()->IsAllowedDebuggingConnection() &&
 +            agent_host->GetType() == content::DevToolsAgentHost::kTypeBrowser);
    }
    if (IsDomainAvailableToUntrustedClient<BrowserHandler>() ||
@@ -281,10 +281,19 @@ index 54dca77bf7..08c93e0cd4 100644
    // Apple's documentation [1] recommends accessing the keychain on a worker
    // thread. [1]
 diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
-index 1814a95350..8aaa425b86 100644
+index 1814a95350..638b66e910 100644
 --- a/content/browser/devtools/devtools_http_handler.cc
 +++ b/content/browser/devtools/devtools_http_handler.cc
-@@ -882,6 +882,20 @@ void DevToolsHttpHandler::OnWebSocketRequest(
+@@ -371,6 +371,8 @@ class DevToolsAgentHostClientImpl : public DevToolsAgentHostClient {
+             .peer_address = peer_address_};
+   }
+ 
++  bool IsAllowedDebuggingConnection() override { return true; }
++
+   void AgentHostClosed(DevToolsAgentHost* agent_host) override {
+     CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+     CHECK(agent_host == agent_host_.get(), base::NotFatalUntil::M159);
+@@ -882,6 +884,20 @@ void DevToolsHttpHandler::OnWebSocketRequest(
        DevToolsAgentHost::RemoteDebuggingServerMode::kWithApprovalOnly) {
      if (base::StartsWith(request.path, kBrowserUrlPrefix,
                           base::CompareCase::SENSITIVE)) {
@@ -305,7 +314,7 @@ index 1814a95350..8aaa425b86 100644
        delegate_->AcceptDebugging(
            base::BindOnce(&DevToolsHttpHandler::HandleDebuggingApproval,
                           weak_factory_.GetWeakPtr(), connection_id, request));
-@@ -945,6 +959,7 @@ void DevToolsHttpHandler::OnWebSocketMessage(int connection_id,
+@@ -945,6 +961,7 @@ void DevToolsHttpHandler::OnWebSocketMessage(int connection_id,
  }
  
  void DevToolsHttpHandler::OnClose(int connection_id) {
@@ -313,7 +322,7 @@ index 1814a95350..8aaa425b86 100644
    auto removed_count = connection_to_client_.erase(connection_id);
    if (delegate_ && removed_count > 0 &&
        mode_ ==
-@@ -953,6 +968,18 @@ void DevToolsHttpHandler::OnClose(int connection_id) {
+@@ -953,6 +970,18 @@ void DevToolsHttpHandler::OnClose(int connection_id) {
    }
  }
  
@@ -365,10 +374,21 @@ index 107e08a782..0a6e60d7e7 100644
    std::unique_ptr<DevToolsSocketFactory> socket_factory_;
    base::WeakPtrFactory<DevToolsHttpHandler> weak_factory_{this};
 diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
-index ab929ab0fc..e676d43f43 100644
+index ab929ab0fc..0df4cbc811 100644
 --- a/content/browser/devtools/protocol/target_handler.cc
 +++ b/content/browser/devtools/protocol/target_handler.cc
-@@ -1380,6 +1380,8 @@ Response TargetHandler::CreateTarget(
+@@ -656,6 +656,10 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
+ 
+   bool IsTrusted() override { return GetRootClient()->IsTrusted(); }
+ 
++  bool IsAllowedDebuggingConnection() override {
++    return GetRootClient()->IsAllowedDebuggingConnection();
++  }
++
+   bool MayReadLocalFiles() override {
+     return GetRootClient()->MayReadLocalFiles();
+   }
+@@ -1380,6 +1384,8 @@ Response TargetHandler::CreateTarget(
      std::optional<bool> for_tab,
      std::optional<bool> hidden,
      std::optional<bool> focus,
@@ -402,6 +422,35 @@ index 9b4df36bb0..7cad4404e2 100644
                  "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated", "exposeDevToolsProtocol" ]
              },
              {
+diff --git a/content/public/browser/devtools_agent_host_client.cc b/content/public/browser/devtools_agent_host_client.cc
+index 429925cb53..c4dab1ff7d 100644
+--- a/content/public/browser/devtools_agent_host_client.cc
++++ b/content/public/browser/devtools_agent_host_client.cc
+@@ -54,4 +54,8 @@ DevToolsAgentHostClient::GetPeerMetadata() {
+   return {};
+ }
+ 
++bool DevToolsAgentHostClient::IsAllowedDebuggingConnection() {
++  return false;
++}
++
+ }  // namespace content
+diff --git a/content/public/browser/devtools_agent_host_client.h b/content/public/browser/devtools_agent_host_client.h
+index 058178b317..01b2b38505 100644
+--- a/content/public/browser/devtools_agent_host_client.h
++++ b/content/public/browser/devtools_agent_host_client.h
+@@ -88,6 +88,11 @@ class CONTENT_EXPORT DevToolsAgentHostClient {
+   // Returns transport type and peer endpoint metadata for remote debugging
+   // clients.
+   virtual PeerMetadata GetPeerMetadata();
++
++  // ArcMod: whether it's a connection to the remote debugging server, which the
++  // person allowed, or a session in one. Unlike with IsTrusted() and
++  // GetPeerMetadata(), a page that it exposed the protocol to doesn't count.
++  virtual bool IsAllowedDebuggingConnection();
+ };
+ 
+ }  // namespace content
 diff --git a/content/public/browser/devtools_manager_delegate.cc b/content/public/browser/devtools_manager_delegate.cc
 index d25e534bb7..f5acb65256 100644
 --- a/content/public/browser/devtools_manager_delegate.cc

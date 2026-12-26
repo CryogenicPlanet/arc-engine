@@ -116,7 +116,8 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
 ## Where an agent's tab opens (`target_handler.cc`, `arc_browser.mm`)
 
 `Target.getArcModWindows` lists the windows and the loaded profiles, and `Target.createTarget` takes a `windowId`. Only a
-connection to the whole browser has them: not one to a page, and not an extension.
+connection to the whole browser has them: not one to a page, not an extension, and not a page that a connection exposed the
+protocol to, which Chromium trusts (`IsAllowedDebuggingConnection()`).
 
 - **Windows.** Arc has one Chromium browser per profile in each window, so a window is listed once for each profile, with
   the same `arcWindowId`. Pop-ups and Little Arc can't take a tab and aren't listed. `BrowsersInOrder()` puts the window in
