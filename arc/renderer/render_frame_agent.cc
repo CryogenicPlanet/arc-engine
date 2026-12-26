@@ -57,6 +57,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     frame->GetAssociatedInterfaceRegistry()->AddInterface<mojom::RenderFrameAgent>(
         base::BindRepeating(&RenderFrameAgent::Bind, base::Unretained(this)));
     blink::SetArcProtectedMediaCallback(&RenderFrameAgent::OnProtectedMedia);
+    InheritInitialPopupEffects(frame->GetWebFrame());
   }
 
   // One refused license is a failure, unless something plays soon after: players ask for several qualities at once, and
@@ -182,9 +183,35 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     ApplyAdBlockCosmetics();
   }
 
-  void ConfigureEffects(std::vector<mojom::HostEffectsConfigurationPtr> configuration) override {
-    // Original EffectsAgent receiver only swaps its config pointer.
+  void ConfigureEffects(mojom::HostEffectsConfigurationPtr configuration) override {
     effects_ = std::move(configuration);
+  }
+
+  // window.open() can write the initial document synchronously, before the
+  // browser can send anything. Reuse only a local top-level opener's already
+  // selected rule. The popup must still match its host before applying it.
+  void InheritInitialPopupEffects(blink::WebLocalFrame* frame) {
+    if (frame->IsProvisional() || !frame->IsOutermostMainFrame()) {
+      return;
+    }
+    auto* opener = frame->Opener();
+    auto* loader = frame->GetDocumentLoader();
+    if (!opener || !opener->IsWebLocalFrame() || !opener->IsOutermostMainFrame() ||
+        !loader || loader->HasLoadedNonInitialEmptyDocument()) {
+      return;
+    }
+    auto* local = opener->ToWebLocalFrame();
+    auto* source = content::RenderFrame::FromWebFrame(local);
+    auto* reference = source ? static_cast<FrameAgentReference*>(source->GetUserData(&kFrameAgentKey)) : nullptr;
+    if (!reference || !reference->agent || !reference->agent->effects_ ||
+        local->GetDocument().IsNull()) {
+      return;
+    }
+    const GURL url(local->GetDocument().Url());
+    const auto& rule = reference->agent->effects_;
+    if (url.SchemeIsHTTPOrHTTPS() && url.host() == rule->host) {
+      ConfigureEffects(rule.Clone());
+    }
   }
 
   void ApplyAdBlockCosmetics() {
@@ -204,7 +231,9 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
   }
 
   void ApplyEffectsAtDocumentStart() {
-    if (!render_frame()->IsMainFrame()) {
+    // document.open() can create another root, and a javascript: result
+    // can replace the document, both without another browser commit.
+    if (!effects_ || !render_frame()->IsMainFrame()) {
       return;
     }
     auto* frame = render_frame()->GetWebFrame();
@@ -212,30 +241,25 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     if (document.IsNull()) {
       return;
     }
-    const std::string host(GURL(document.Url()).host());
-    mojom::HostEffectsConfigurationPtr selected;
-    for (const auto& configuration : effects_) {
-      if (configuration->host == host) {
-        // Scripts can reenter the embedder; keep this invocation's config alive.
-        selected = configuration.Clone();
-        break;
-      }
-    }
-    if (!selected) {
+    const GURL url(document.Url());
+    if (!url.SchemeIsHTTPOrHTTPS() || url.host() != effects_->host) {
       return;
     }
+    // A script may reenter and replace the frame's configuration.
+    auto selected = effects_.Clone();
     for (const auto& source : selected->stylesheets) {
       // Direct CSS and profile Boosts use the same original frame-local helper
       // and identifier map (0x43a9608), including replacement/removal collisions.
       InsertStylesheet(source->identifier, source->source);
     }
     auto weak = weak_ptr_factory_.GetWeakPtr();
+    const int document_number = document_number_;
     for (const auto& source : selected->scripts) {
       frame->ExecuteScriptInIsolatedWorld(
           6, blink::WebScriptSource(blink::WebString::FromUtf8(source->source),
                                    blink::WebURL(GURL("arc://effect/" + source->identifier))),
           blink::BackForwardCacheAware::kAllow);
-      if (!weak) {
+      if (!weak || weak->document_number_ != document_number) {
         return;
       }
     }
@@ -340,7 +364,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     receivers_.Add(this, std::move(receiver));
   }
   std::map<std::string, blink::WebStyleSheetKey> stylesheets_;
-  std::vector<mojom::HostEffectsConfigurationPtr> effects_;
+  mojom::HostEffectsConfigurationPtr effects_;
   scoped_refptr<const subresource_filter::MemoryMappedRuleset> installed_filter_ruleset_;
   bool installed_ad_block_filter_ = false;
   mojo::AssociatedRemote<mojom::RendererHost> host_;

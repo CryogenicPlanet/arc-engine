@@ -15,6 +15,9 @@ class RendererTransport(unittest.TestCase):
     def test_input_has_no_value_channel(self):
         self.assertEqual(parameters("ReportUserInput"), ["int32", "bool"])
 
+    def test_effects_are_one_host_or_reset(self):
+        self.assertEqual(parameters("ConfigureEffects"), ["HostEffectsConfiguration?"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,8 +50,8 @@ interface RenderFrameAgent {
   // Arc's renderer-process Picture-in-Picture policies (process-wide, like Arc's engine).
   SetSkipUserActivationForPiP(bool enabled);
   SetIgnoreDisablePiPAttribute(bool enabled);
-  // Receiver swaps the cached config; application is at document start only.
-  ConfigureEffects(array<HostEffectsConfiguration> configuration);
+  // One exact host until the next browser commit, or null to clear it.
+  ConfigureEffects(HostEffectsConfiguration? configuration);
 };
 
 // One agent/cache per renderer process, independent of public WebContents.

@@ -3,13 +3,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <utility>
 
 #include "arc/common/effects_browser.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/location.h"
-#include "base/no_destructor.h"
 #include "base/supports_user_data.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -40,8 +41,8 @@ class ProfileEffectsData final : public base::SupportsUserData::Data {
 
   const scoped_refptr<EffectsServiceIdentity> identity =
       base::MakeRefCounted<EffectsServiceIdentity>(uint8_t{0});
-  ProfileEffectsConfiguration configuration;
-  base::RepeatingClosureList observers;
+  // Preserve the original sorted, literal host keys and identifier order.
+  std::map<std::string, HostEffectsConfiguration> configuration;
 
  private:
   inline static const int kKey = 0;
@@ -59,16 +60,6 @@ void WithEffectsProfile(base::WeakPtr<Profile> profile,
   }
 }
 
-void NotifyEffectsChanged(Profile* profile) {
-  // Original NotifyBoostConfigChanged posts before notifying registered agents.
-  content::GetUIThreadTaskRunner({})->PostTask(
-      FROM_HERE, base::BindOnce([](base::WeakPtr<Profile> weak) {
-        if (weak) {
-          ProfileEffectsData::For(weak.get())->observers.Notify();
-        }
-      }, profile->GetWeakPtr()));
-}
-
 void RegisterSource(bool script,
                     std::string source,
                     std::string identifier,
@@ -83,7 +74,6 @@ void RegisterSource(bool script,
     // Replacing an identifier preserves its insertion/execution position.
     found->source = std::move(source);
   }
-  NotifyEffectsChanged(profile);
 }
 
 void UnregisterSource(bool script, std::string identifier, Profile* profile) {
@@ -101,25 +91,18 @@ void UnregisterSource(bool script, std::string identifier, Profile* profile) {
     if (host->second.stylesheets.empty()) {
       configuration.erase(host);
     }
-    NotifyEffectsChanged(profile);
     return;
   }
 }
 }  // namespace
 
-const ProfileEffectsConfiguration& GetProfileEffectsConfiguration(Profile* profile) {
-  if (!profile) {
-    static const base::NoDestructor<ProfileEffectsConfiguration> empty;
-    return *empty;
+const HostEffectsConfiguration* GetEffectsForHost(Profile* profile, const std::string& host) {
+  if (!profile || host.empty()) {
+    return nullptr;
   }
-  return ProfileEffectsData::For(profile)->configuration;
-}
-
-base::CallbackListSubscription ObserveProfileEffectsConfiguration(
-    Profile* profile,
-    base::RepeatingClosure callback) {
-  return profile ? ProfileEffectsData::For(profile)->observers.Add(std::move(callback))
-                 : base::CallbackListSubscription();
+  const auto& configuration = ProfileEffectsData::For(profile)->configuration;
+  const auto it = configuration.find(host);
+  return it == configuration.end() ? nullptr : &it->second;
 }
 }  // namespace arc
 
