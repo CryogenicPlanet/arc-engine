@@ -43,6 +43,7 @@ class ProfileEffectsData final : public base::SupportsUserData::Data {
       base::MakeRefCounted<EffectsServiceIdentity>(uint8_t{0});
   // Preserve the original sorted, literal host keys and identifier order.
   std::map<std::string, HostEffectsConfiguration> configuration;
+  base::RepeatingCallbackList<void(const std::string&)> observers;
 
  private:
   inline static const int kKey = 0;
@@ -60,6 +61,17 @@ void WithEffectsProfile(base::WeakPtr<Profile> profile,
   }
 }
 
+// As in Arc, post the notice. By delivery time the rule can have changed
+// again, so observers look up the current sources, including a removal.
+void NotifyEffectsChanged(Profile* profile, const std::string& host) {
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE, base::BindOnce([](base::WeakPtr<Profile> weak, const std::string& changed) {
+        if (weak) {
+          ProfileEffectsData::For(weak.get())->observers.Notify(changed);
+        }
+      }, profile->GetWeakPtr(), host));
+}
+
 void RegisterSource(bool script,
                     std::string source,
                     std::string identifier,
@@ -74,6 +86,7 @@ void RegisterSource(bool script,
     // Replacing an identifier preserves its insertion/execution position.
     found->source = std::move(source);
   }
+  NotifyEffectsChanged(profile, host);
 }
 
 void UnregisterSource(bool script, std::string identifier, Profile* profile) {
@@ -85,6 +98,7 @@ void UnregisterSource(bool script, std::string identifier, Profile* profile) {
       continue;
     }
     sources.erase(found);
+    NotifyEffectsChanged(profile, host->first);
     // Original 0x42e2384 tests only the remaining CSS size and the color-filter
     // optional. For our CSS/JS-only entries it drops a host with no CSS, even
     // if other scripts remain. It returns after the first sorted-host match.
@@ -103,6 +117,12 @@ const HostEffectsConfiguration* GetEffectsForHost(Profile* profile, const std::s
   const auto& configuration = ProfileEffectsData::For(profile)->configuration;
   const auto it = configuration.find(host);
   return it == configuration.end() ? nullptr : &it->second;
+}
+
+base::CallbackListSubscription ObserveEffectsChanges(
+    Profile* profile, base::RepeatingCallback<void(const std::string&)> callback) {
+  return profile ? ProfileEffectsData::For(profile)->observers.Add(std::move(callback))
+                 : base::CallbackListSubscription();
 }
 }  // namespace arc
 
