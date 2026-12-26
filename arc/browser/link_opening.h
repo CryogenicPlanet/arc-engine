@@ -30,6 +30,8 @@ bool AgentMayNotOpen(content::WebContents* source, const GURL& url);
 
 // Whether an agent made this tab in the background.
 bool AgentWantsBackground(content::WebContents* contents);
+// Whether an agent made the tab, or it was opened from one that an agent made.
+bool IsAgentPage(content::WebContents* contents);
 
 // The same then goes for `opened`. For a page Chromium doesn't report as opened from `source`, such as a link the app
 // sent elsewhere.

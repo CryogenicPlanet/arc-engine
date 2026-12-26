@@ -1674,9 +1674,7 @@ void InstallNavigationPolicy() {
         compass::webkit::MaybeAddPresentAsThrottle(registry);
       });
   arcmod::GetAgentTabCreatedHook() = base::BindRepeating(&AgentPage::MarkCreated);
-  arcmod::GetAppWindowIdHook() = base::BindRepeating([](BrowserWindowInterface* browser) {
-    return ArcUTF8([ArcBrowser wrapperForBrowser:browser].windowIdentifier);
-  });
+  arcmod::GetAppBrowsersHook() = base::BindRepeating(&BrowsersInOrder);
   // ArcMod's app side shows the site in Safari's engine instead, as for a refused license.
   compass::webkit::WebKitPlayerFactoryImpl::SetFailedCallback(
       base::BindRepeating([](content::WebContents* contents, bool unsure) {
@@ -1690,6 +1688,8 @@ void InstallNavigationPolicy() {
 bool AgentMayNotOpen(content::WebContents* source, const GURL& url) { return AgentPage::Blocks(source, url); }
 
 bool AgentWantsBackground(content::WebContents* contents) { return AgentPage::IsNewInBackground(contents); }
+
+bool IsAgentPage(content::WebContents* contents) { return AgentPage::FromWebContents(contents); }
 
 void MarkOpenedFrom(content::WebContents* source, content::WebContents* opened) {
   AgentPage::MarkOpened(source, opened);

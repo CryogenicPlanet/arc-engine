@@ -16,16 +16,22 @@
 #include "base/logging.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include <algorithm>
 #include <memory>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 #include "base/scoped_observation.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "base/supports_user_data.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
@@ -35,6 +41,7 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "components/sessions/core/session_id.h"
@@ -161,15 +168,82 @@ namespace {
 bool g_app_is_placing_page = false;
 // True while the app itself selects a tab.
 bool g_app_is_selecting_tab = false;
-// True while the app hears of a tab that an agent opened in the background. For every new tab, also one in the
-// background, the app brings its window to the front and then itself in front of other apps.
+// For every new tab, also one in the background, the app brings its window to the front and then itself in front of other
+// apps. Not while it hears of a tab that an agent opened in the background.
 bool g_windows_stay_put = false;
+// True while the app opens a window for an agent: it's on the screen, but behind the app's window in front, and the
+// keyboard stays where it is.
+bool g_keyboard_stays_put = false;
+
+// Does |work| the next time that |name| is posted for |sender|, unless |window| closes first.
+void DoLater(NSWindow* window, NSNotificationName name, id sender, void (^work)()) {
+  NSMutableArray* observers = [NSMutableArray array];
+  for (NSNotificationName event in @[ name, NSWindowWillCloseNotification ]) {
+    const bool closes = event == NSWindowWillCloseNotification;
+    [observers addObject:[NSNotificationCenter.defaultCenter addObserverForName:event object:closes ? window : sender
+                             queue:nil usingBlock:^(NSNotification*) {
+      void (^now)() = nil;
+      if (!closes) { now = work; }
+      for (id observer in observers) { [NSNotificationCenter.defaultCenter removeObserver:observer]; }
+      [observers removeAllObjects];
+      if (now) { now(); }
+    }]];
+  }
+}
+
+// macOS would put it in a full-screen Space of its own and go there. This way it's on the ordinary desktop. It can be made
+// full screen again once the person goes to it.
+void StayOutOfFullScreen(NSWindow* window) {
+  constexpr NSWindowCollectionBehavior kFullScreen = NSWindowCollectionBehaviorFullScreenPrimary |
+      NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorFullScreenNone;
+  const NSWindowCollectionBehavior before = window.collectionBehavior & kFullScreen;
+  if (before & NSWindowCollectionBehaviorFullScreenNone) { return; }
+  window.collectionBehavior = (window.collectionBehavior & ~kFullScreen) | NSWindowCollectionBehaviorFullScreenNone;
+  __weak NSWindow* weak = window;
+  DoLater(window, NSWindowDidBecomeKeyNotification, window, ^{
+    NSWindow* visited = weak;
+    visited.collectionBehavior = (visited.collectionBehavior & ~kFullScreen) | before;
+  });
+}
+
+void ShowBehindFrontWindow(NSWindow* window) {
+  NSWindow* front = nil;
+  for (const auto& [browser, identifier] : arc::BrowsersInOrder()) {
+    NSWindow* other = browser->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+    // A hidden app's windows aren't visible.
+    if (other == window || !(other.visible || NSApp.hidden)) { continue; }
+    front = front ?: other;
+    // Little Arc can be in front of the one in full screen.
+    if (other.styleMask & NSWindowStyleMaskFullScreen) { StayOutOfFullScreen(window); }
+  }
+  if (NSApp.hidden) {
+    // macOS would show all of the app's windows with one that can hide. But the app only makes the window's browser when the
+    // window is ordered in.
+    const BOOL can_hide = window.canHide;
+    window.canHide = NO;
+    [window orderBack:nil];
+    [window orderOut:nil];
+    window.canHide = can_hide;
+    __weak NSWindow* weak = window;
+    DoLater(window, NSApplicationDidUnhideNotification, NSApp, ^{
+      if (weak && g_browser_process && !g_browser_process->IsShuttingDown()) { ShowBehindFrontWindow(weak); }
+    });
+  } else if (front) {
+    [window orderWindow:NSWindowBelow relativeTo:front.windowNumber];
+  } else {
+    [window orderFront:nil];
+  }
+}
 
 void LetWindowsStayPut(Class cls, SEL selector) {
   Method method = class_getInstanceMethod(cls, selector);
   auto original = reinterpret_cast<void (*)(id, SEL, uintptr_t)>(method_getImplementation(method));
   method_setImplementation(method, imp_implementationWithBlock(^(id target, uintptr_t argument) {
-    if (!g_windows_stay_put) { original(target, selector, argument); }
+    if (g_keyboard_stays_put) {
+      if ([target isKindOfClass:NSWindow.class]) { ShowBehindFrontWindow(target); }
+    } else if (!g_windows_stay_put) {
+      original(target, selector, argument);
+    }
   }));
 }
 
@@ -185,6 +259,19 @@ void NotifyTabChange(ArcBrowser* browser, ArcWebContents* contents, NSString* ch
     [NSNotificationCenter.defaultCenter postNotificationName:kArcBrowserTabsChangedNotification
         object:browser userInfo:@{@"webContents": contents, @"change": change}];
   }
+}
+
+// The last tab in one of the browsers of a window for an agent closed. If the others have none either, the window goes too.
+void CloseAgentsWindowSoon(ArcBrowser* agents) {
+  __weak ArcBrowser* weak = agents;
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(^{
+    ArcBrowser* wrapper = weak;
+    if (![wrapper browser] || arc::IsClosing([wrapper browser])) { return; }
+    for (const auto& [browser, window] : arc::BrowsersInOrder()) {
+      if (window == ArcUTF8(wrapper.windowIdentifier) && !browser->GetTabStripModel()->empty()) { return; }
+    }
+    arcmod::GetLinkOpenHost()->CloseWindow([wrapper browser]);
+  }));
 }
 
 class ArcBrowserTabsObserver : public TabStripModelObserver {
@@ -274,6 +361,10 @@ class ArcBrowserTabsObserver : public TabStripModelObserver {
     for (NSArray* entry in closing) {
       ArcSessionID* identifier = entry[1] == NSNull.null ? nil : entry[1];
       [(ArcWebContents*)entry[0] nativeContentsClosingWithRestorationID:identifier];
+    }
+    if (change.type() == TabStripModelChange::kRemoved && tabs->empty() && wrapper.openedForAgent &&
+        arc::IsAgentPage(change.GetRemove()->contents.front().contents.get())) {
+      CloseAgentsWindowSoon(wrapper);
     }
     for (NSDictionary* entry in changes) {
       ArcWebContents* tab = entry[@"webContents"];
@@ -478,6 +569,8 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   NSMutableArray<ArcWebContents*>* _waitingPages;
 }
 @synthesize windowIdentifier = _windowIdentifier;
+@synthesize takesNewTabs = _takesNewTabs;
+@synthesize openedForAgent = _openedForAgent;
 
 + (instancetype)wrapperForBrowser:(BrowserWindowInterface*)browser {
   // Chrome draws extension pop-ups itself; those aren't Arc windows.
@@ -602,10 +695,12 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
         [current webContents] != native.get()) { return; }
     id<ArcCoreBrowserDelegate> delegate = [owner coreDelegate];
     if ([delegate respondsToSelector:@selector(browser:didCreateNewWebContents:isActive:)]) {
-      // Chromium selects a browser's first tab, and then the app would show it, even from another Space.
+      // Chromium selects a browser's first tab, and then the app would show it, even from another Space. The first one in
+      // a window for an agent is shown, or the window would have nothing but the command bar.
       const bool in_background = arc::AgentWantsBackground(native.get());
+      const bool shown = active && (!in_background || owner.openedForAgent);
       const base::AutoReset<bool> staying(&g_windows_stay_put, in_background);
-      [delegate browser:owner didCreateNewWebContents:current isActive:active && !in_background];
+      [delegate browser:owner didCreateNewWebContents:current isActive:shown];
     }
   }));
 }
@@ -812,6 +907,9 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
   BrowserWindowInterface* native = CreateBrowserWindow(std::move(params));
   ArcBrowser* browser = [ArcBrowser wrapperForBrowser:native];
   [browser initializeWindowIdentifier:identifier];
+  // An incognito window has a browser for each profile too. Its new tabs go to the one of the Space that was shown.
+  browser.takesNewTabs = profile->IsOffTheRecord() &&
+                         profile->GetOriginalProfile() == ProfileManager::GetLastUsedProfileIfLoaded();
   [browser setDelegate:delegate];
   return browser;
 }
@@ -854,6 +952,32 @@ bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterfa
   }
   return true;
 }
+
+std::vector<std::pair<BrowserWindowInterface*, std::string>> BrowsersInOrder() {
+  struct Entry {
+    BrowserWindowInterface* browser;
+    std::string window;
+    std::tuple<NSUInteger, bool, bool> place;
+  };
+  std::vector<Entry> entries;
+  NSArray<NSWindow*>* windows = NSApp.orderedWindows;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](BrowserWindowInterface* browser) {
+    if (ArcBrowser* wrapper = [ArcBrowser wrapperForBrowser:browser]) {
+      content::WebContents* page = browser->GetTabStripModel()->GetActiveWebContents();
+      const bool shown = page && page->GetVisibility() != content::Visibility::HIDDEN;
+      entries.push_back({browser, ArcUTF8(wrapper.windowIdentifier),
+                         {[windows indexOfObject:browser->GetWindow()->GetNativeWindow().GetNativeNSWindow()], !shown,
+                          !wrapper.takesNewTabs}});
+    }
+    return true;
+  });
+  std::ranges::stable_sort(entries, {}, &Entry::place);
+  std::vector<std::pair<BrowserWindowInterface*, std::string>> browsers;
+  for (Entry& entry : entries) { browsers.emplace_back(entry.browser, std::move(entry.window)); }
+  return browsers;
+}
+
+base::AutoReset<bool> KeyboardStaysPut() { return base::AutoReset<bool>(&g_keyboard_stays_put, true); }
 
 base::AutoReset<bool> AppSelectsTab() { return base::AutoReset<bool>(&g_app_is_selecting_tab, true); }
 

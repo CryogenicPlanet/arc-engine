@@ -115,13 +115,22 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
 connection to the whole browser has them: not one to a page, and not an extension.
 
 - **Windows.** Arc has one Chromium browser per profile in each window, so a window is listed once for each profile, with
-  the same `arcWindowId`. Pop-ups and Little Arc can't take a tab and aren't listed.
+  the same `arcWindowId`. Pop-ups and Little Arc can't take a tab and aren't listed. `BrowsersInOrder()` puts the window in
+  front first, from macOS and not from Chromium, which never hears that a new incognito window is in front. In each window
+  the browser whose page it shows comes first. An incognito window without a tab has none, so it starts with the profile of
+  the Space that was shown when it opened: Arc puts new tabs there, and each profile has cookies of its own.
 - **No second choice.** If the window is gone or can't take the tab, it's an error, never another window. A profile that
   isn't loaded stays that way. An incognito window also needs `incognito: true`, so an agent can't end up there by mistake.
 - **In the background.** Chromium selects a browser's first tab, and Arc shows a tab that's selected, even from another
   Space. For every new tab Arc also brings its window and then itself to the front. While Arc hears of an agent's
   background tab, `arc_browser.mm` says it isn't selected and holds both calls back.
-- **Not known here.** Which Space a window shows. If it shows no page, `front` can name the wrong one of its profiles.
+- **A window for an agent.** `createTarget` with `newWindow`, `background` and `incognito: true` calls the method behind
+  File > New Incognito Window. The window goes behind the one in front, without the keyboard. If one of the app's windows
+  is in full screen, it goes on the ordinary desktop, and macOS stays where it is. If the app is hidden, it waits until the
+  person shows the app again: macOS would show all windows with it. Its first tab is shown, because the window opens with
+  the command bar and nothing else. It closes when its last tab does, if that one is an agent's or was opened from one.
+- **Not known here.** Which Space a window shows. If it shows no page, `front` can name the wrong one of its profiles. A tab
+  for a profile whose Space isn't shown goes to the Space that is.
 
 ## FairPlay (`arc/third_party/compass/`)
 

@@ -15,6 +15,7 @@
 #include <set>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
@@ -36,6 +37,12 @@
 @interface ArcWebContents (LinkOpening)
 - (id)navigationDelegate __attribute__((objc_direct));
 - (id)uiDelegate;
+@end
+
+// Arc's app delegate.
+@protocol ArcIncognitoOpening <NSObject>
+@optional
+- (void)createNewIncognitoWindow;
 @end
 
 @protocol ArcLinkOpeningDelegate <NSObject>
@@ -186,6 +193,25 @@ class LinkOpener final : public arcmod::LinkOpenHost {
       return !opened;
     });
     LOG_IF(ERROR, !opened) << "Arc: the app opened no window for an extension";
+    return opened;
+  }
+
+  // As File > New Incognito Window. The window and its browsers are there when the app's method returns.
+  BrowserWindowInterface* OpenIncognitoWindowForAgent() override {
+    id<ArcIncognitoOpening> app = (id<ArcIncognitoOpening>)NSApp.delegate;
+    if (![app respondsToSelector:@selector(createNewIncognitoWindow)]) { return nullptr; }
+    std::set<SessionID> before;
+    for (const auto& [browser, window] : arc::BrowsersInOrder()) { before.insert(browser->GetSessionID()); }
+    {
+      const base::AutoReset<bool> keyboard = arc::KeyboardStaysPut();
+      [app createNewIncognitoWindow];
+    }
+    BrowserWindowInterface* opened = nullptr;
+    for (const auto& [browser, window] : arc::BrowsersInOrder()) {
+      if (before.contains(browser->GetSessionID()) || !browser->GetProfile()->IsOffTheRecord()) { continue; }
+      [ArcBrowser wrapperForBrowser:browser].openedForAgent = YES;
+      opened = opened ? opened : browser;
+    }
     return opened;
   }
 

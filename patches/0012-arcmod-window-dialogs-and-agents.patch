@@ -451,7 +451,7 @@ index 9f66813915..20c05bba79 100644
    // The embedder can use this information to update the UI.
    virtual void SetActiveWebSocketConnections(size_t count);
 diff --git a/third_party/blink/public/devtools_protocol/domains/Target.pdl b/third_party/blink/public/devtools_protocol/domains/Target.pdl
-index 222ac76025..74c38b3c4b 100644
+index 222ac76025..4b1e3ce488 100644
 --- a/third_party/blink/public/devtools_protocol/domains/Target.pdl
 +++ b/third_party/blink/public/devtools_protocol/domains/Target.pdl
 @@ -56,6 +56,28 @@ domain Target
@@ -467,10 +467,10 @@ index 222ac76025..74c38b3c4b 100644
 +      # The profile's folder in the user data directory.
 +      string profileFolder
 +      boolean incognito
-+      # Whether it's the window used last.
++      # Whether it's the one whose page the window in front shows.
 +      boolean front
-+      # Arc's own ID. A window of Arc that has Spaces of several profiles is listed once for each of them.
-+      optional string arcWindowId
++      # Arc's own ID. A window of Arc that has Spaces of several profiles is listed once for each of them, first the one whose page it shows.
++      string arcWindowId
 +
 +  # ArcMod: a loaded profile. It may have no window.
 +  experimental type ArcModProfile extends object
@@ -487,7 +487,7 @@ index 222ac76025..74c38b3c4b 100644
        # The id of the default browser context if available.
        experimental optional Browser.BrowserContextID defaultBrowserContextId
  
-+  # ArcMod: the open windows, the one used last first, and the loaded profiles.
++  # ArcMod: the open windows, the one in front first, and the loaded profiles.
 +  experimental command getArcModWindows
 +    returns
 +      array of ArcModWindow windows
@@ -502,7 +502,7 @@ index 222ac76025..74c38b3c4b 100644
        experimental optional boolean focus
 +      # ArcMod: opens the tab in this window (see getArcModWindows), in the background. Fails if that isn't possible.
 +      experimental optional integer windowId
-+      # ArcMod: must be true if the window in windowId is incognito, and only then.
++      # ArcMod: must be true if the window in windowId is incognito, and only then. Without windowId, and with newWindow and background, opens an incognito window of Arc: on the screen, but without the keyboard. It closes with the last tab a client closes in it, unless something else is in it.
 +      experimental optional boolean incognito
      returns
        # The id of the page opened.

@@ -8,6 +8,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/auto_reset.h"
 #include "base/memory/weak_ptr.h"
@@ -122,6 +124,10 @@ ARC_EXPORT @interface ArcBrowser : NSObject
 - (void)setDelegate:(id)delegate;
 - (void)setWindow:(NSWindow*)window;
 @property(nonatomic, copy) NSString* windowIdentifier;
+// In an incognito window: whether the app opens new tabs here, and not in the window's browser for another profile.
+@property(nonatomic) BOOL takesNewTabs;
+// The app opened the window for an agent.
+@property(nonatomic) BOOL openedForAgent;
 // Adds or moves a page to this browser, or keeps it until that's possible.
 - (void)takePage:(ArcWebContents*)page active:(BOOL)active __attribute__((objc_direct));
 // Whether it still is going to add |page|.
@@ -174,6 +180,11 @@ void MarkFormChanged(content::RenderFrameHost* frame);
 void MarkChangedFormSent(content::RenderFrameHost* frame);
 // Makes |browser| answer again for a page in its tab strip, if no browser or another one does. Returns whether it did.
 bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterface* browser);
+// The app's browsers and their windows' IDs. The window in front first, and in each window the browser whose page it shows,
+// or else the one for new tabs.
+std::vector<std::pair<BrowserWindowInterface*, std::string>> BrowsersInOrder();
+// Held while the app opens a window that must not take the keyboard, or cover the one in front.
+base::AutoReset<bool> KeyboardStaysPut();
 // Held while the app itself selects a tab, so that it isn't asked to show the tab it just chose.
 base::AutoReset<bool> AppSelectsTab();
 // Lets the app decide where links open. Only for a browser hosted by the app.
