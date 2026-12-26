@@ -124,6 +124,12 @@ protocol to, which Chromium trusts (`IsAllowedDebuggingConnection()`).
   front first, from macOS and not from Chromium, which never hears that a new incognito window is in front. In each window
   the browser whose page it shows comes first. An incognito window without a tab has none, so it starts with the profile of
   the Space that was shown when it opened: Arc puts new tabs there, and each profile has cookies of its own.
+  `activeTargetId` is the page it shows, or empty if it shows none, as when it's minimized.
+- **The page in front.** `frontTargetId` is the page that the app's frontmost window shows, also while another app is in
+  front: a person usually asks from a terminal. The window can be one that isn't listed, such as Little Arc, and then no
+  entry is `front`. It's empty if that window shows no page. macOS gives no order for windows on different Spaces, so if
+  the person's are all on others, as behind a terminal in full screen, it's the window that last had the keyboard. An
+  agent's window that stayed out of the person's full screen doesn't count.
 - **No second choice.** If the window is gone or can't take the tab, it's an error, never another window. A profile that
   isn't loaded stays that way. An incognito window also needs `incognito: true`, so an agent can't end up there by mistake.
 - **In the background.** Chromium selects a browser's first tab, and Arc shows a tab that's selected, even from another

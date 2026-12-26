@@ -43,6 +43,9 @@ struct BrowserWindowCreateParams;
 
 // Chrome window adapter for Arc-owned native windows. Non-visual Chrome UI has no surface here.
 namespace arc {
+// Whether |window| has |page| in it, and not hidden.
+bool IsPageIn(content::WebContents* page, gfx::NativeWindow window);
+
 class ArcBrowserWindow : public BrowserWindow,
                           public BrowserCollectionObserver,
                           public base::SupportsUserData,

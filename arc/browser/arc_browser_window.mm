@@ -152,6 +152,11 @@
 
 namespace arc {
 
+bool IsPageIn(content::WebContents* page, gfx::NativeWindow window) {
+  NSView* view = page->GetNativeView().GetNativeNSView();
+  return view && view.window == window.GetNativeNSWindow() && !view.hiddenOrHasHiddenAncestor;
+}
+
 struct ArcBrowserWindow::NativeWindowBinding {
   // Member destruction releases the tracker before the adapter-held window.
   gfx::NativeWindow visible_window;
@@ -172,11 +177,7 @@ bool ShowsPageIn(BrowserWindowInterface* browser, NSWindow* window) {
   TabStripModel* tabs = browser->GetTabStripModel();
   for (int i = 0; i < tabs->count(); ++i) {
     content::WebContents* page = tabs->GetWebContentsAt(i);
-    if (page->GetVisibility() != content::Visibility::VISIBLE) {
-      continue;
-    }
-    NSView* view = page->GetNativeView().GetNativeNSView();
-    if (view && view.window == window && !view.hiddenOrHasHiddenAncestor) {
+    if (page->GetVisibility() == content::Visibility::VISIBLE && IsPageIn(page, gfx::NativeWindow(window))) {
       return true;
     }
   }

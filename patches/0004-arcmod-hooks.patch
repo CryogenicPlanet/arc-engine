@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..148f808881
+index 0000000000..b11499dc98
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,502 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -22,8 +22,9 @@ index 0000000000..148f808881
 +#include "base/files/file_path.h"
 +#include "base/functional/callback.h"
 +#include "base/functional/callback_helpers.h"
-+#include "base/no_destructor.h"
++#include "base/memory/raw_ptr.h"
 +#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
 +#include "base/time/time.h"
 +#include "chrome/browser/devtools/devtools_dock_side.h"
 +#include "content/public/browser/devtools_manager_delegate.h"
@@ -168,10 +169,19 @@ index 0000000000..148f808881
 +  return *hook;
 +}
 +
-+// The app's browsers, each with the app's own ID for its window. The window in
-+// front comes first, and in each window the browser whose page it shows.
-+using AppBrowsersHook = base::RepeatingCallback<
-+    std::vector<std::pair<BrowserWindowInterface*, std::string>>()>;
++// The app's browsers. The window in front comes first, and in each window the
++// browser whose page it shows.
++struct AppBrowser {
++  raw_ptr<BrowserWindowInterface> browser;
++  // The app's own ID for its window, which can have several browsers.
++  std::string window_id;
++  // Null if it shows none, such as in a minimized window.
++  raw_ptr<content::WebContents> shown_page;
++  // Whether it's the first one of the app's frontmost window, also while
++  // another app is in front. None is if that can't be told for sure.
++  bool in_front;
++};
++using AppBrowsersHook = base::RepeatingCallback<std::vector<AppBrowser>()>;
 +inline AppBrowsersHook& GetAppBrowsersHook() {
 +  static base::NoDestructor<AppBrowsersHook> hook;
 +  return *hook;
@@ -891,7 +901,7 @@ index c630a63cf6..95341b3a8c 100644
    LifeStage life_stage_;
    DevToolsToggleAction action_on_load_;
 diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser/devtools/protocol/target_handler.cc
-index 179b933833..92eaa2fc93 100644
+index 179b933833..2d04e709af 100644
 --- a/chrome/browser/devtools/protocol/target_handler.cc
 +++ b/chrome/browser/devtools/protocol/target_handler.cc
 @@ -8,8 +8,15 @@
@@ -952,7 +962,7 @@ index 179b933833..92eaa2fc93 100644
    protocol::Target::Dispatcher::wire(dispatcher, this);
  }
  
-@@ -92,6 +119,57 @@ protocol::Response TargetHandler::SetRemoteLocations(
+@@ -92,6 +119,68 @@ protocol::Response TargetHandler::SetRemoteLocations(
    return protocol::Response::Success();
  }
  
@@ -965,14 +975,24 @@ index 179b933833..92eaa2fc93 100644
 +    std::unique_ptr<protocol::Array<protocol::Target::ArcModWindow>>*
 +        out_windows,
 +    std::unique_ptr<protocol::Array<protocol::Target::ArcModProfile>>*
-+        out_profiles) {
++        out_profiles,
++    std::string* out_front_target_id) {
 +  if (!MayChooseWindow()) {
 +    return protocol::Response::FallThrough();
 +  }
 +  auto windows =
 +      std::make_unique<protocol::Array<protocol::Target::ArcModWindow>>();
-+  for (const auto& [browser, app_window_id] :
++  for (const arcmod::AppBrowser& app_browser :
 +       arcmod::GetAppBrowsersHook().Run()) {
++    BrowserWindowInterface* browser = app_browser.browser;
++    const std::string shown_id =
++        app_browser.shown_page
++            ? content::DevToolsAgentHost::GetOrCreateFor(app_browser.shown_page)
++                  ->GetId()
++            : std::string();
++    if (app_browser.in_front) {
++      *out_front_target_id = shown_id;
++    }
 +    if (!CanTakeTab(browser)) {
 +      continue;
 +    }
@@ -982,8 +1002,9 @@ index 179b933833..92eaa2fc93 100644
 +                           .SetBrowserContextId(profile->UniqueId())
 +                           .SetProfileFolder(profile->GetBaseName().AsUTF8Unsafe())
 +                           .SetIncognito(profile->IsOffTheRecord())
-+                           .SetFront(windows->empty())
-+                           .SetArcWindowId(app_window_id)
++                           .SetFront(app_browser.in_front)
++                           .SetArcWindowId(app_browser.window_id)
++                           .SetActiveTargetId(shown_id)
 +                           .Build());
 +  }
 +  auto profiles =
@@ -1010,7 +1031,7 @@ index 179b933833..92eaa2fc93 100644
  protocol::Response TargetHandler::CreateTarget(
      const std::string& url,
      std::optional<int> left,
-@@ -106,16 +184,79 @@ protocol::Response TargetHandler::CreateTarget(
+@@ -106,16 +195,79 @@ protocol::Response TargetHandler::CreateTarget(
      std::optional<bool> for_tab,
      std::optional<bool> hidden,
      std::optional<bool> focus,
@@ -1093,7 +1114,7 @@ index 179b933833..92eaa2fc93 100644
      if (!profile) {
        return protocol::Response::ServerError(
            "Failed to find browser context with id " + profile_id);
-@@ -139,16 +280,16 @@ protocol::Response TargetHandler::CreateTarget(
+@@ -139,16 +291,16 @@ protocol::Response TargetHandler::CreateTarget(
          "Can't focus a target in the background. Use background=false "
          "instead.");
    }
@@ -1114,7 +1135,7 @@ index 179b933833..92eaa2fc93 100644
              if (!browser_window_interface->capabilities()
                       ->IsAttemptingToCloseBrowser()) {
                target_browser_interface = browser_window_interface;
-@@ -159,7 +300,10 @@ protocol::Response TargetHandler::CreateTarget(
+@@ -159,7 +311,10 @@ protocol::Response TargetHandler::CreateTarget(
          });
    }
  
@@ -1126,7 +1147,7 @@ index 179b933833..92eaa2fc93 100644
    if (explicit_old_window && !target_browser_interface) {
      return protocol::Response::ServerError(
          "Failed to open new tab - "
-@@ -197,6 +341,20 @@ protocol::Response TargetHandler::CreateTarget(
+@@ -197,6 +352,20 @@ protocol::Response TargetHandler::CreateTarget(
          "Creating a target with a local URL is not allowed");
    }
  
@@ -1147,7 +1168,7 @@ index 179b933833..92eaa2fc93 100644
    create_new_window = !target_browser_interface;
  
    const bool set_window_position = left || top || width || height;
-@@ -226,14 +384,37 @@ protocol::Response TargetHandler::CreateTarget(
+@@ -226,14 +395,37 @@ protocol::Response TargetHandler::CreateTarget(
      }
    }
  

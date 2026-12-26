@@ -26,6 +26,9 @@ namespace content {
 class RenderFrameHost;
 class WebContents;
 }
+namespace arcmod {
+struct AppBrowser;
+}
 
 // ---- Conversions --------------------------------------------------------------------------------
 
@@ -183,6 +186,10 @@ bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterfa
 // The app's browsers and their windows' IDs. The window in front first, and in each window the browser whose page it shows,
 // or else the one for new tabs.
 std::vector<std::pair<BrowserWindowInterface*, std::string>> BrowsersInOrder();
+// The same with what else an agent hears about them.
+std::vector<arcmod::AppBrowser> BrowsersForAgents();
+// Needed for that, from the start.
+void RememberLastKeyWindow();
 // Held while the app opens a window that must not take the keyboard, or cover the one in front.
 base::AutoReset<bool> KeyboardStaysPut();
 // Held while the app itself selects a tab, so that it isn't asked to show the tab it just chose.

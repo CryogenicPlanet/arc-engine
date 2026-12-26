@@ -953,6 +953,55 @@ bool RestoreBrowserDelegate(content::WebContents* contents, BrowserWindowInterfa
   return true;
 }
 
+namespace {
+content::WebContents* ShownPage(BrowserWindowInterface* browser) {
+  content::WebContents* page = browser->GetTabStripModel()->GetActiveWebContents();
+  return page && page->GetVisibility() != content::Visibility::HIDDEN &&
+                 IsPageIn(page, browser->GetWindow()->GetNativeWindow())
+             ? page
+             : nullptr;
+}
+
+// Whether |window| is one that a person takes for a window of the app: one for pages, or one like Settings.
+bool IsAppWindow(NSWindow* window) {
+  if (!window.visible || window.parentWindow) { return false; }
+  bool for_pages = false;
+  GlobalBrowserCollection::GetInstance()->ForEach([&](BrowserWindowInterface* browser) {
+    for_pages = browser->GetWindow()->GetNativeWindow().GetNativeNSWindow() == window;
+    return !for_pages;
+  });
+  return for_pages || (window.canBecomeMainWindow && ![window isKindOfClass:NSPanel.class]);
+}
+
+// The last of them that had the keyboard.
+__weak NSWindow* g_last_key_window = nil;
+
+// The app's window in front, of any kind, also while another app is in front. macOS gives no order for windows on different
+// Spaces. If the person's are all on others, it's the one they came from. Nil if that one is gone.
+NSWindow* FrontmostWindow() {
+  if (NSApp.hidden) { return nil; }
+  NSMutableSet<NSWindow*>* agents = [NSMutableSet set];
+  for (const auto& [browser, identifier] : BrowsersInOrder()) {
+    NSWindow* window = browser->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+    if (window && [ArcBrowser wrapperForBrowser:browser].openedForAgent) { [agents addObject:window]; }
+  }
+  for (NSNumber* number in [NSWindow windowNumbersWithOptions:0]) {
+    NSWindow* window = [NSApp windowWithWindowNumber:number.integerValue];
+    // An agent's window can be the first one here because it stayed out of the person's full screen.
+    if (IsAppWindow(window) && (window == g_last_key_window || ![agents containsObject:window])) { return window; }
+  }
+  return g_last_key_window.visible ? g_last_key_window : nil;
+}
+}  // namespace
+
+void RememberLastKeyWindow() {
+  [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
+      usingBlock:^(NSNotification* event) {
+        if (!g_browser_process || g_browser_process->IsShuttingDown()) { return; }
+        if (IsAppWindow(event.object)) { g_last_key_window = event.object; }
+      }];
+}
+
 std::vector<std::pair<BrowserWindowInterface*, std::string>> BrowsersInOrder() {
   struct Entry {
     BrowserWindowInterface* browser;
@@ -963,17 +1012,37 @@ std::vector<std::pair<BrowserWindowInterface*, std::string>> BrowsersInOrder() {
   NSArray<NSWindow*>* windows = NSApp.orderedWindows;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](BrowserWindowInterface* browser) {
     if (ArcBrowser* wrapper = [ArcBrowser wrapperForBrowser:browser]) {
-      content::WebContents* page = browser->GetTabStripModel()->GetActiveWebContents();
-      const bool shown = page && page->GetVisibility() != content::Visibility::HIDDEN;
       entries.push_back({browser, ArcUTF8(wrapper.windowIdentifier),
-                         {[windows indexOfObject:browser->GetWindow()->GetNativeWindow().GetNativeNSWindow()], !shown,
-                          !wrapper.takesNewTabs}});
+                         {[windows indexOfObject:browser->GetWindow()->GetNativeWindow().GetNativeNSWindow()],
+                          !ShownPage(browser), !wrapper.takesNewTabs}});
     }
     return true;
   });
   std::ranges::stable_sort(entries, {}, &Entry::place);
   std::vector<std::pair<BrowserWindowInterface*, std::string>> browsers;
   for (Entry& entry : entries) { browsers.emplace_back(entry.browser, std::move(entry.window)); }
+  return browsers;
+}
+
+std::vector<arcmod::AppBrowser> BrowsersForAgents() {
+  std::vector<arcmod::AppBrowser> browsers;
+  NSWindow* front = FrontmostWindow();
+  arcmod::AppBrowser* first = nullptr;
+  auto ordered = BrowsersInOrder();
+  browsers.reserve(ordered.size());
+  for (auto& [browser, identifier] : ordered) {
+    NSWindow* window = browser->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+    content::WebContents* page = window.visible ? ShownPage(browser) : nullptr;
+    browsers.push_back({browser, std::move(identifier), page, false});
+    if (!window || window != front) { continue; }
+    if (!first) {
+      first = &browsers.back();
+      first->in_front = true;
+    } else if (page) {
+      // Two profiles show a page while one Space slides in for another.
+      first->in_front = false;
+    }
+  }
   return browsers;
 }
 
