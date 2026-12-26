@@ -539,10 +539,57 @@ index 4c25a8c1c2..841050db87 100644
    base::flat_set<std::unique_ptr<InputInjector>, base::UniquePtrComparator>
        injectors_;
 diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
-index ab929ab0fc..0df4cbc811 100644
+index ab929ab0fc..944eda1ce3 100644
 --- a/content/browser/devtools/protocol/target_handler.cc
 +++ b/content/browser/devtools/protocol/target_handler.cc
-@@ -656,6 +656,10 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
+@@ -10,6 +10,7 @@
+ #include <string_view>
+ 
+ #include "base/base64.h"
++#include "base/command_line.h"
+ #include "base/containers/flat_map.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -17,6 +18,7 @@
+ #include "base/json/json_writer.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/unguessable_token.h"
+ #include "base/values.h"
+@@ -276,6 +278,22 @@ class BrowserToPageConnector {
+   using BrowserToPageConnectorMap =
+       base::flat_map<DevToolsAgentHost*,
+                      std::unique_ptr<BrowserToPageConnector>>;
++  // Takes the protocol away from the page. Deletes this.
++  void End() {
++    SendProtocolMessageToPage(
++        "Runtime.evaluate",
++        base::Value(base::DictValue().Set("expression",
++                                          "delete window." + binding_name_)));
++    // The page first: if it closes while the browser's session ends, then
++    // AgentHostClosed() can't delete this halfway.
++    page_host_->DetachClient(page_host_client_.get());
++    browser_host_->DetachClient(browser_host_client_.get());
++    GetInstanceMap().erase(page_host_.get());
++  }
++  base::WeakPtr<BrowserToPageConnector> GetWeakPtr() {
++    return weak_factory_.GetWeakPtr();
++  }
++
+   static BrowserToPageConnectorMap& GetInstanceMap() {
+     static base::NoDestructor<BrowserToPageConnectorMap> map;
+     return *map;
+@@ -374,6 +392,7 @@ class BrowserToPageConnector {
+   std::unique_ptr<Target::Backend::ExposeDevToolsProtocolCallback>
+       pending_callback_;
+   int pending_request_id_ = -1;
++  base::WeakPtrFactory<BrowserToPageConnector> weak_factory_{this};
+ };
+ 
+ }  // namespace
+@@ -656,6 +675,10 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
  
    bool IsTrusted() override { return GetRootClient()->IsTrusted(); }
  
@@ -553,7 +600,32 @@ index ab929ab0fc..0df4cbc811 100644
    bool MayReadLocalFiles() override {
      return GetRootClient()->MayReadLocalFiles();
    }
-@@ -1380,6 +1384,8 @@ Response TargetHandler::CreateTarget(
+@@ -797,6 +820,7 @@ Response TargetHandler::Disable() {
+   SetAutoAttachInternal(false, false, false, base::DoNothing());
+   SetDiscoverTargets(false, {});
+   hidden_target_manager_.Clear();
++  exposed_protocols_.clear();
+   auto_attached_sessions_.clear();
+   // Destroying a session may synchronously close attached targets which can
+   // try to detach sibling sessions, so move the map aside before releasing.
+@@ -1361,9 +1385,15 @@ void TargetHandler::ExposeDevToolsProtocol(
+         root_session_->GetClient()->AllowUnsafeOperations();
+   }
+ 
+-  new BrowserToPageConnector(
++  auto* connector = new BrowserToPageConnector(
+       binding_name.value_or("cdp"), agent_host.get(), permissions,
+       root_session_->GetClient()->GetPeerMetadata(), std::move(callback));
++  // ArcMod: in Chrome the page keeps the protocol until it closes, also on
++  // other sites and after the person ended the connection.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    exposed_protocols_.emplace_back(base::BindOnce(
++        &BrowserToPageConnector::End, connector->GetWeakPtr()));
++  }
+ }
+ 
+ Response TargetHandler::CreateTarget(
+@@ -1380,6 +1410,8 @@ Response TargetHandler::CreateTarget(
      std::optional<bool> for_tab,
      std::optional<bool> hidden,
      std::optional<bool> focus,
@@ -563,10 +635,22 @@ index ab929ab0fc..0df4cbc811 100644
    if (access_mode_ == AccessMode::kAutoAttachOnly) {
      return Response::ServerError(kNotAllowedError);
 diff --git a/content/browser/devtools/protocol/target_handler.h b/content/browser/devtools/protocol/target_handler.h
-index b0ab17ba10..5f52bff919 100644
+index b0ab17ba10..49a4844a69 100644
 --- a/content/browser/devtools/protocol/target_handler.h
 +++ b/content/browser/devtools/protocol/target_handler.h
-@@ -130,6 +130,8 @@ class TargetHandler : public DevToolsDomainHandler,
+@@ -7,9 +7,11 @@
+ 
+ #include <map>
+ #include <set>
++#include <vector>
+ 
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "content/browser/devtools/devtools_session.h"
+@@ -130,6 +132,8 @@ class TargetHandler : public DevToolsDomainHandler,
                          std::optional<bool> for_tab,
                          std::optional<bool> hidden,
                          std::optional<bool> focus,
@@ -575,6 +659,15 @@ index b0ab17ba10..5f52bff919 100644
                          std::string* out_target_id) override;
    Response GetTargets(
        std::unique_ptr<protocol::Array<protocol::Target::FilterEntry>> filter,
+@@ -228,6 +232,8 @@ class TargetHandler : public DevToolsDomainHandler,
+   base::flat_set<raw_ptr<Throttle, CtnExperimental>> throttles_;
+   std::optional<net::ProxyConfig> pending_proxy_config_;
+   HiddenTargetManager hidden_target_manager_;
++  // ArcMod: takes back what this session's exposeDevToolsProtocol gave pages.
++  std::vector<base::ScopedClosureRunner> exposed_protocols_;
+ 
+   base::WeakPtrFactory<TargetHandler> weak_factory_{this};
+ };
 diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
 index 9b4df36bb0..7cad4404e2 100644
 --- a/content/browser/devtools/protocol_config.json

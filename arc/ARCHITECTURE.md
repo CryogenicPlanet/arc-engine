@@ -112,6 +112,8 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
   something: it falls back to a public key, and pages can have text of their choice encrypted with the real one. Only the
   dialog adds an app. ArcMod's Settings can read the list and remove from it (`+arcmodAllowedAgents`,
   `+arcmodRemoveAllowedAgent:`), which also ends the app's connections.
+- **Pages with the protocol.** `Target.exposeDevToolsProtocol` gives a page what the connection has. In Chrome the page keeps
+  it until it closes. Here it's taken back when the session that gave it ends, so also after Remove.
 - **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
   put back an older copy of Local State from when the app was allowed. The signature isn't tied to a data folder either: a
   signed list counts in any folder that ArcMod is started with.
