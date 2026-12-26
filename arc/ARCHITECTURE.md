@@ -147,7 +147,8 @@ protocol to, which Chromium trusts (`IsAllowedDebuggingConnection()`).
   isn't loaded stays that way. An incognito window also needs `incognito: true`, so an agent can't end up there by mistake.
 - **In the background.** Chromium selects a browser's first tab, and Arc shows a tab that's selected, even from another
   Space. For every new tab Arc also brings its window and then itself to the front. While Arc hears of an agent's
-  background tab, `arc_browser.mm` says it isn't selected and holds both calls back.
+  background tab, `arc_browser.mm` says it isn't selected and holds both calls back. A tab that isn't shown yet has the
+  size of the page that is, or of the window if there's none: without a size, an agent's click hits nothing.
 - **A window for an agent.** `createTarget` with `newWindow`, `background` and `incognito: true` calls the method behind
   File > New Incognito Window. The window goes behind the one in front, without the keyboard. If one of the app's windows
   is in full screen, it goes on the ordinary desktop, and macOS stays where it is. If the app is hidden, it waits until the

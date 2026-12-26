@@ -368,6 +368,11 @@ class AgentPage final : public content::WebContentsObserver, public content::Web
     FromWebContents(contents)->in_background_ = in_background;
     // Chromium shows a browser's first tab.
     if (in_background) { contents->WasHidden(); }
+    // Chromium gives it the size of the page that's shown. In a window that shows none, a click would hit nothing.
+    auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+    if (tab && contents->GetSize().IsEmpty()) {
+      contents->Resize(gfx::Rect(tab->GetBrowserWindowInterface()->GetWindow()->GetBounds().size()));
+    }
   }
   static bool IsNewInBackground(content::WebContents* contents) {
     AgentPage* page = FromWebContents(contents);
@@ -1519,6 +1524,8 @@ void PlacePageInDevToolsToolbox(content::WebContents* contents, const gfx::Rect&
   }
   if (!_hostView) {
     _hostView = [[WebContentsHostView alloc] initWithContents:self];
+    // The page takes on the host's size, and a new one in the background has to keep its own until it's shown.
+    [_hostView setFrameSize:view.frame.size];
     if (auto* toolbox = ToolboxOf(_contents.get())) {
       [_hostView showToolbox:toolbox->page->GetNativeView().GetNativeNSView()];
       [_hostView placePageInToolbox:toolbox->place.ToCGRect()];
