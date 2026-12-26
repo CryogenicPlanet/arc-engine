@@ -28,6 +28,9 @@ bool OpenNavigationElsewhere(content::NavigationHandle* handle, int64_t arc_disp
 // or pressed a key there (arc_web_contents.mm).
 bool AgentMayNotOpen(content::WebContents* source, const GURL& url);
 
+// Whether an agent made this tab in the background.
+bool AgentWantsBackground(content::WebContents* contents);
+
 // The same then goes for `opened`. For a page Chromium doesn't report as opened from `source`, such as a link the app
 // sent elsewhere.
 void MarkOpenedFrom(content::WebContents* source, content::WebContents* opened);

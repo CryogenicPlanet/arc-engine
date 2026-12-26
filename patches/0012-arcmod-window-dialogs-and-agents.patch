@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
-index a1bbacbb6a..b9700af34c 100644
+index a1bbacbb6a..3bf1be5a91 100644
 --- a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
 +++ b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
 @@ -14,6 +14,7 @@
@@ -10,7 +10,7 @@ index a1bbacbb6a..b9700af34c 100644
  #include "chrome/browser/browser_process.h"
  #include "chrome/browser/devtools/chrome_devtools_session.h"
  #include "chrome/browser/devtools/device/android_device_manager.h"
-@@ -681,6 +682,27 @@ void ChromeDevToolsManagerDelegate::AcceptDebugging(AcceptCallback callback) {
+@@ -681,6 +682,19 @@ void ChromeDevToolsManagerDelegate::AcceptDebugging(AcceptCallback callback) {
    DevToolsConnectionDialog::Show(last_active, std::move(wrapped_callback));
  }
  
@@ -21,15 +21,7 @@ index a1bbacbb6a..b9700af34c 100644
 +    AcceptCallback callback) {
 +  // ArcMod: ArcCore knows some programs, and which of them may always connect.
 +  if (const auto& hook = arcmod::GetDebuggerConnectionHook(); !hook.is_null()) {
-+    hook.Run(peer, server, std::move(disconnect),
-+             base::BindOnce([](AcceptCallback answer) {
-+               if (auto* instance = GetInstance()) {
-+                 instance->AcceptDebugging(std::move(answer));
-+               } else {
-+                 std::move(answer).Run(AcceptConnectionResult::kDeny);
-+               }
-+             }),
-+             std::move(callback));
++    hook.Run(peer, server, std::move(disconnect), std::move(callback));
 +    return;
 +  }
 +  AcceptDebugging(std::move(callback));
@@ -53,6 +45,72 @@ index 757f303499..74f7249a3e 100644
    void SetActiveWebSocketConnections(size_t count) override;
  
    void DevicesAvailable(
+diff --git a/chrome/browser/devtools/chrome_devtools_session.cc b/chrome/browser/devtools/chrome_devtools_session.cc
+index eabf1e5e3b..f5fc541650 100644
+--- a/chrome/browser/devtools/chrome_devtools_session.cc
++++ b/chrome/browser/devtools/chrome_devtools_session.cc
+@@ -113,7 +113,9 @@ ChromeDevToolsSession::ChromeDevToolsSession(
+       channel->GetClient()->IsTrusted()) {
+     target_handler_ = std::make_unique<TargetHandler>(
+         dispatcher(), channel->GetClient()->IsTrusted(),
+-        channel->GetClient()->MayReadLocalFiles());
++        channel->GetClient()->MayReadLocalFiles(),
++        channel->GetClient()->IsTrusted() &&
++            agent_host->GetType() == content::DevToolsAgentHost::kTypeBrowser);
+   }
+   if (IsDomainAvailableToUntrustedClient<BrowserHandler>() ||
+       channel->GetClient()->IsTrusted()) {
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+index d773e68097..7dfbca2513 100644
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -23,7 +23,7 @@
+             },
+             {
+                 "domain": "Target",
+-                "include": [ "setRemoteLocations", "createTarget" ],
++                "include": [ "setRemoteLocations", "createTarget", "getArcModWindows" ],
+                 "include_events": []
+             },
+             {
+diff --git a/chrome/browser/devtools/protocol/target_handler.h b/chrome/browser/devtools/protocol/target_handler.h
+index afdcf3d545..8c8a704491 100644
+--- a/chrome/browser/devtools/protocol/target_handler.h
++++ b/chrome/browser/devtools/protocol/target_handler.h
+@@ -16,7 +16,8 @@ class TargetHandler : public protocol::Target::Backend {
+  public:
+   TargetHandler(protocol::UberDispatcher* dispatcher,
+                 bool is_trusted,
+-                bool may_read_local_files);
++                bool may_read_local_files,
++                bool is_browser_connection);
+ 
+   TargetHandler(const TargetHandler&) = delete;
+   TargetHandler& operator=(const TargetHandler&) = delete;
+@@ -43,12 +44,23 @@ class TargetHandler : public protocol::Target::Backend {
+       std::optional<bool> for_tab,
+       std::optional<bool> hidden,
+       std::optional<bool> focus,
++      std::optional<int> window_id,
++      std::optional<bool> incognito,
+       std::string* out_target_id) override;
++  protocol::Response GetArcModWindows(
++      std::unique_ptr<protocol::Array<protocol::Target::ArcModWindow>>*
++          out_windows,
++      std::unique_ptr<protocol::Array<protocol::Target::ArcModProfile>>*
++          out_profiles) override;
+ 
+  private:
++  // ArcMod: whether this client may choose among all windows and profiles.
++  bool MayChooseWindow() const;
++
+   RemoteLocations remote_locations_;
+   const bool is_trusted_;
+   const bool may_read_local_files_;
++  const bool is_browser_connection_;
+ };
+ 
+ #endif  // CHROME_BROWSER_DEVTOOLS_PROTOCOL_TARGET_HANDLER_H_
 diff --git a/components/constrained_window/constrained_window_views.cc b/components/constrained_window/constrained_window_views.cc
 index cd235694d9..65cf4181a4 100644
 --- a/components/constrained_window/constrained_window_views.cc
@@ -174,7 +232,7 @@ index 54dca77bf7..08c93e0cd4 100644
  #include "crypto/kdf.h"
  #include "crypto/subtle_passkey.h"
  
-@@ -36,6 +40,16 @@
+@@ -36,6 +40,16 @@ constexpr auto kDefaultSalt =
      std::to_array<uint8_t>({'s', 'a', 'l', 't', 'y', 's', 'a', 'l', 't'});
  constexpr size_t kIterations = 1003;
  
@@ -191,7 +249,7 @@ index 54dca77bf7..08c93e0cd4 100644
  // This function runs on a worker thread and performs blocking Keychain IO.
  base::expected<Encryptor::Key, KeyProvider::KeyError> GetKeyTask(
      crypto::SubtlePassKey subtle_passkey,
-@@ -63,6 +77,15 @@
+@@ -63,6 +77,15 @@ base::expected<Encryptor::Key, KeyProvider::KeyError> GetKeyTask(
      return base::unexpected(KeyProvider::KeyError::kTemporarilyUnavailable);
    }
  
@@ -207,7 +265,7 @@ index 54dca77bf7..08c93e0cd4 100644
    std::array<uint8_t, kDerivedKeySize> key_bytes;
    crypto::kdf::Pbkdf2HmacSha1({.iterations = kIterations},
                                base::as_byte_span(password), pbkdf2_salt,
-@@ -94,6 +117,14 @@
+@@ -94,6 +117,14 @@ KeychainKeyProvider::KeychainKeyProvider(
  
  KeychainKeyProvider::~KeychainKeyProvider() = default;
  
@@ -306,6 +364,44 @@ index 107e08a782..0a6e60d7e7 100644
    raw_ptr<DevToolsManagerDelegate> delegate_;
    std::unique_ptr<DevToolsSocketFactory> socket_factory_;
    base::WeakPtrFactory<DevToolsHttpHandler> weak_factory_{this};
+diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
+index ab929ab0fc..e676d43f43 100644
+--- a/content/browser/devtools/protocol/target_handler.cc
++++ b/content/browser/devtools/protocol/target_handler.cc
+@@ -1380,6 +1380,8 @@ Response TargetHandler::CreateTarget(
+     std::optional<bool> for_tab,
+     std::optional<bool> hidden,
+     std::optional<bool> focus,
++    std::optional<int> window_id,
++    std::optional<bool> incognito,
+     std::string* out_target_id) {
+   if (access_mode_ == AccessMode::kAutoAttachOnly) {
+     return Response::ServerError(kNotAllowedError);
+diff --git a/content/browser/devtools/protocol/target_handler.h b/content/browser/devtools/protocol/target_handler.h
+index b0ab17ba10..5f52bff919 100644
+--- a/content/browser/devtools/protocol/target_handler.h
++++ b/content/browser/devtools/protocol/target_handler.h
+@@ -130,6 +130,8 @@ class TargetHandler : public DevToolsDomainHandler,
+                         std::optional<bool> for_tab,
+                         std::optional<bool> hidden,
+                         std::optional<bool> focus,
++                        std::optional<int> window_id,
++                        std::optional<bool> incognito,
+                         std::string* out_target_id) override;
+   Response GetTargets(
+       std::unique_ptr<protocol::Array<protocol::Target::FilterEntry>> filter,
+diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
+index 9b4df36bb0..7cad4404e2 100644
+--- a/content/browser/devtools/protocol_config.json
++++ b/content/browser/devtools/protocol_config.json
+@@ -202,6 +202,7 @@
+             },
+             {
+                 "domain": "Target",
++                "exclude": ["getArcModWindows"],
+                 "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated", "exposeDevToolsProtocol" ]
+             },
+             {
 diff --git a/content/public/browser/devtools_manager_delegate.cc b/content/public/browser/devtools_manager_delegate.cc
 index d25e534bb7..f5acb65256 100644
 --- a/content/public/browser/devtools_manager_delegate.cc
@@ -354,3 +450,60 @@ index 9f66813915..20c05bba79 100644
    // Called when the number of active WebSocket connections changes
    // The embedder can use this information to update the UI.
    virtual void SetActiveWebSocketConnections(size_t count);
+diff --git a/third_party/blink/public/devtools_protocol/domains/Target.pdl b/third_party/blink/public/devtools_protocol/domains/Target.pdl
+index 222ac76025..74c38b3c4b 100644
+--- a/third_party/blink/public/devtools_protocol/domains/Target.pdl
++++ b/third_party/blink/public/devtools_protocol/domains/Target.pdl
+@@ -56,6 +56,28 @@ domain Target
+   # (i.e. include everything but `browser` and `tab`).
+   experimental type TargetFilter extends array of FilterEntry
+ 
++  # ArcMod: a window that can take tabs.
++  experimental type ArcModWindow extends object
++    properties
++      # As in Browser.getWindowForTarget.
++      integer windowId
++      Browser.BrowserContextID browserContextId
++      # The profile's folder in the user data directory.
++      string profileFolder
++      boolean incognito
++      # Whether it's the window used last.
++      boolean front
++      # Arc's own ID. A window of Arc that has Spaces of several profiles is listed once for each of them.
++      optional string arcWindowId
++
++  # ArcMod: a loaded profile. It may have no window.
++  experimental type ArcModProfile extends object
++    properties
++      Browser.BrowserContextID browserContextId
++      string profileFolder
++      # Not set if the profile was never given a name.
++      optional string name
++
+   experimental type RemoteLocation extends object
+     properties
+       string host
+@@ -141,6 +163,12 @@ domain Target
+       # The id of the default browser context if available.
+       experimental optional Browser.BrowserContextID defaultBrowserContextId
+ 
++  # ArcMod: the open windows, the one used last first, and the loaded profiles.
++  experimental command getArcModWindows
++    returns
++      array of ArcModWindow windows
++      array of ArcModProfile profiles
++
+   # Creates a new page.
+   command createTarget
+     parameters
+@@ -179,6 +207,10 @@ domain Target
+       # - If `background` is false and `focus` is false, the target is opened but the browser window's focus remains unchanged (e.g., if the window was in the background, it stays there).
+       # - If `background` is true, setting `focus` to true is not supported and will result in an error.
+       experimental optional boolean focus
++      # ArcMod: opens the tab in this window (see getArcModWindows), in the background. Fails if that isn't possible.
++      experimental optional integer windowId
++      # ArcMod: must be true if the window in windowId is incognito, and only then.
++      experimental optional boolean incognito
+     returns
+       # The id of the page opened.
+       TargetID targetId

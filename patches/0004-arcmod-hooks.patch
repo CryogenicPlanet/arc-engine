@@ -1,9 +1,9 @@
 diff --git a/chrome/browser/arcmod/arcmod_hooks.h b/chrome/browser/arcmod/arcmod_hooks.h
 new file mode 100644
-index 0000000000..3f6f0eced7
+index 0000000000..88722fd4fb
 --- /dev/null
 +++ b/chrome/browser/arcmod/arcmod_hooks.h
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,485 @@
 +// Copyright 2026 ArcMod. Hooks that ArcCore (Arc's engine interface, //arc, linked into the same framework)
 +// fills in when Arc's app hosts this engine (--arcmod-host-app). Chrome code calls them only when set, so
 +// Chrome itself does not depend on //arc. Header-only: function-local statics in inline functions are shared
@@ -153,10 +153,20 @@ index 0000000000..3f6f0eced7
 +  return *hook;
 +}
 +
-+// A tab that an agent made over the debugging connection (Target.createTarget).
-+using AgentTabCreatedHook = base::RepeatingCallback<void(content::WebContents*)>;
++// A tab that an agent made over the debugging connection (Target.createTarget),
++// and whether it asked for one in the background.
++using AgentTabCreatedHook =
++    base::RepeatingCallback<void(content::WebContents*, bool in_background)>;
 +inline AgentTabCreatedHook& GetAgentTabCreatedHook() {
 +  static base::NoDestructor<AgentTabCreatedHook> hook;
++  return *hook;
++}
++
++// The app's own ID for the window that holds this browser, or an empty string.
++using AppWindowIdHook =
++    base::RepeatingCallback<std::string(BrowserWindowInterface*)>;
++inline AppWindowIdHook& GetAppWindowIdHook() {
++  static base::NoDestructor<AppWindowIdHook> hook;
 +  return *hook;
 +}
 +
@@ -461,14 +471,13 @@ index 0000000000..3f6f0eced7
 +}
 +
 +// A program wants to debug the browser, with "Allow remote debugging" on in chrome://inspect. The hook finds out which
-+// program that is, and runs |answer| itself or gives it to |ask|, Chrome's own question. |disconnect| ends the
-+// connection after it was allowed.
++// program that is, asks the person unless they allowed it for good, and runs |answer|. |disconnect| ends the connection
++// after it was allowed.
 +using DebuggerAnswer = content::DevToolsManagerDelegate::AcceptCallback;
 +using DebuggerConnectionHook =
 +    base::RepeatingCallback<void(const net::IPEndPoint& peer,
 +                                 const net::IPEndPoint& server,
 +                                 base::OnceClosure disconnect,
-+                                 base::OnceCallback<void(DebuggerAnswer)> ask,
 +                                 DebuggerAnswer answer)>;
 +inline DebuggerConnectionHook& GetDebuggerConnectionHook() {
 +  static base::NoDestructor<DebuggerConnectionHook> hook;
@@ -875,24 +884,256 @@ index c630a63cf6..95341b3a8c 100644
    LifeStage life_stage_;
    DevToolsToggleAction action_on_load_;
 diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser/devtools/protocol/target_handler.cc
-index 179b933833..174308d34c 100644
+index 179b933833..25f88e2021 100644
 --- a/chrome/browser/devtools/protocol/target_handler.cc
 +++ b/chrome/browser/devtools/protocol/target_handler.cc
-@@ -8,8 +8,10 @@
+@@ -8,8 +8,15 @@
  #include <string_view>
  
  #include "base/notreached.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
 +#include "chrome/browser/arcmod/arcmod_hooks.h"
++#include "chrome/browser/browser_process.h"
  #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
  #include "chrome/browser/devtools/devtools_browser_context_manager.h"
++#include "chrome/browser/profiles/profile_attributes_entry.h"
++#include "chrome/browser/profiles/profile_attributes_storage.h"
 +#include "chrome/browser/profiles/profile_io_data.h"
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-@@ -197,6 +199,14 @@ protocol::Response TargetHandler::CreateTarget(
+@@ -17,6 +24,7 @@
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+ #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
++#include "chrome/browser/ui/incognito_allowed_url.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -53,12 +61,31 @@ NavigateParams CreateNavigateParams(Profile* profile,
+   }
+   return params;
+ }
++
++// ArcMod: a pop-up can't take a tab, so Navigate() would use another window.
++bool CanTakeTab(BrowserWindowInterface* browser) {
++  return browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         !browser->IsDeleteScheduled() &&
++         !browser->GetTabStripModel()->closing_all() &&
++         !browser->capabilities()->IsAttemptingToCloseBrowser();
++}
++
++std::vector<Profile*> GetLoadedOrdinaryProfiles() {
++  std::vector<Profile*> profiles =
++      g_browser_process->profile_manager()->GetLoadedProfiles();
++  std::erase_if(profiles,
++                [](Profile* profile) { return !profile->IsRegularProfile(); });
++  return profiles;
++}
+ }  // namespace
+ 
+ TargetHandler::TargetHandler(protocol::UberDispatcher* dispatcher,
+                              bool is_trusted,
+-                             bool may_read_local_files)
+-    : is_trusted_(is_trusted), may_read_local_files_(may_read_local_files) {
++                             bool may_read_local_files,
++                             bool is_browser_connection)
++    : is_trusted_(is_trusted),
++      may_read_local_files_(may_read_local_files),
++      is_browser_connection_(is_browser_connection) {
+   protocol::Target::Dispatcher::wire(dispatcher, this);
+ }
+ 
+@@ -92,6 +119,66 @@ protocol::Response TargetHandler::SetRemoteLocations(
+   return protocol::Response::Success();
+ }
+ 
++bool TargetHandler::MayChooseWindow() const {
++  return is_browser_connection_ &&
++         !arcmod::GetAgentTabCreatedHook().is_null();
++}
++
++protocol::Response TargetHandler::GetArcModWindows(
++    std::unique_ptr<protocol::Array<protocol::Target::ArcModWindow>>*
++        out_windows,
++    std::unique_ptr<protocol::Array<protocol::Target::ArcModProfile>>*
++        out_profiles) {
++  if (!MayChooseWindow()) {
++    return protocol::Response::FallThrough();
++  }
++  auto windows =
++      std::make_unique<protocol::Array<protocol::Target::ArcModWindow>>();
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&windows](BrowserWindowInterface* browser) {
++        if (!CanTakeTab(browser)) {
++          return true;
++        }
++        Profile* profile = browser->GetProfile();
++        auto window =
++            protocol::Target::ArcModWindow::Create()
++                .SetWindowId(browser->GetSessionID().id())
++                .SetBrowserContextId(profile->UniqueId())
++                .SetProfileFolder(profile->GetBaseName().AsUTF8Unsafe())
++                .SetIncognito(profile->IsOffTheRecord())
++                .SetFront(windows->empty())
++                .Build();
++        const auto& app_window_id = arcmod::GetAppWindowIdHook();
++        if (std::string id = app_window_id.is_null()
++                                 ? std::string()
++                                 : app_window_id.Run(browser);
++            !id.empty()) {
++          window->SetArcWindowId(id);
++        }
++        windows->push_back(std::move(window));
++        return true;
++      });
++  auto profiles =
++      std::make_unique<protocol::Array<protocol::Target::ArcModProfile>>();
++  for (Profile* loaded : GetLoadedOrdinaryProfiles()) {
++    auto profile = protocol::Target::ArcModProfile::Create()
++                       .SetBrowserContextId(loaded->UniqueId())
++                       .SetProfileFolder(loaded->GetBaseName().AsUTF8Unsafe())
++                       .Build();
++    const ProfileAttributesEntry* entry =
++        g_browser_process->profile_manager()
++            ->GetProfileAttributesStorage()
++            .GetProfileAttributesWithPath(loaded->GetPath());
++    if (entry && !entry->IsUsingDefaultName()) {
++      profile->SetName(base::UTF16ToUTF8(entry->GetLocalProfileName()));
++    }
++    profiles->push_back(std::move(profile));
++  }
++  *out_windows = std::move(windows);
++  *out_profiles = std::move(profiles);
++  return protocol::Response::Success();
++}
++
+ protocol::Response TargetHandler::CreateTarget(
+     const std::string& url,
+     std::optional<int> left,
+@@ -106,16 +193,74 @@ protocol::Response TargetHandler::CreateTarget(
+     std::optional<bool> for_tab,
+     std::optional<bool> hidden,
+     std::optional<bool> focus,
++    std::optional<int> window_id,
++    std::optional<bool> incognito,
+     std::string* out_target_id) {
+   if (hidden.value_or(false)) {
++    if (window_id || incognito.value_or(false)) {
++      return protocol::Response::InvalidParams(
++          "A hidden page has no window, so no windowId or incognito");
++    }
+     // Rely on web contents implementation.
+     return protocol::Response::FallThrough();
+   }
++  BrowserWindowInterface* target_browser_interface = nullptr;
++  if (window_id) {
++    if (!MayChooseWindow()) {
++      return protocol::Response::InvalidParams("windowId isn't supported here");
++    }
++    if (new_window.value_or(false) || !background.value_or(true) ||
++        focus.value_or(false)) {
++      return protocol::Response::InvalidParams(
++          "windowId is for a tab in the background of a window that is open");
++    }
++    background = true;
++    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++        [&](BrowserWindowInterface* browser) {
++          if (browser->GetSessionID().id() == *window_id) {
++            target_browser_interface = browser;
++          }
++          return !target_browser_interface;
++        });
++    if (!target_browser_interface || !CanTakeTab(target_browser_interface)) {
++      return protocol::Response::ServerError(
++          "No open window for tabs with id " + base::NumberToString(*window_id));
++    }
++    // An agent has to mean it, either way.
++    if (target_browser_interface->GetProfile()->IsOffTheRecord() !=
++        incognito.value_or(false)) {
++      return protocol::Response::ServerError(
++          incognito.value_or(false)
++              ? "The window isn't incognito"
++              : "The window is incognito, which needs incognito: true");
++    }
++    if (browser_context_id &&
++        *browser_context_id !=
++            target_browser_interface->GetProfile()->UniqueId()) {
++      return protocol::Response::ServerError(
++          "The window belongs to another browser context");
++    }
++  }
++
++  if (incognito.value_or(false) && !window_id) {
++    return protocol::Response::InvalidParams("incognito needs a windowId");
++  }
++
+   Profile* profile = nullptr;
+-  if (browser_context_id.has_value()) {
++  if (target_browser_interface) {
++    profile = target_browser_interface->GetProfile();
++  } else if (browser_context_id.has_value()) {
+     std::string profile_id = browser_context_id.value();
+-    profile =
+-        DevToolsBrowserContextManager::GetInstance().GetProfileById(profile_id);
++    if (MayChooseWindow()) {
++      const std::vector<Profile*> loaded = GetLoadedOrdinaryProfiles();
++      const auto found =
++          std::ranges::find(loaded, profile_id, &Profile::UniqueId);
++      profile = found == loaded.end() ? nullptr : *found;
++    }
++    if (!profile) {
++      profile = DevToolsBrowserContextManager::GetInstance().GetProfileById(
++          profile_id);
++    }
+     if (!profile) {
+       return protocol::Response::ServerError(
+           "Failed to find browser context with id " + profile_id);
+@@ -139,16 +284,16 @@ protocol::Response TargetHandler::CreateTarget(
+         "Can't focus a target in the background. Use background=false "
+         "instead.");
+   }
+-  BrowserWindowInterface* target_browser_interface = nullptr;
+ 
+   // Must find target_browser_interface if new_window not explicitly true.
+-  if (!create_new_window) {
++  if (!create_new_window && !target_browser_interface) {
+     // Find a browser to open a new tab.
+     // We shouldn't use browser that is scheduled to close.
+     ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+-        [profile, &target_browser_interface](
++        [this, profile, &target_browser_interface](
+             BrowserWindowInterface* browser_window_interface) {
+-          if (browser_window_interface->GetProfile() == profile) {
++          if (browser_window_interface->GetProfile() == profile &&
++              (!MayChooseWindow() || CanTakeTab(browser_window_interface))) {
+             if (!browser_window_interface->capabilities()
+                      ->IsAttemptingToCloseBrowser()) {
+               target_browser_interface = browser_window_interface;
+@@ -159,7 +304,10 @@ protocol::Response TargetHandler::CreateTarget(
+         });
+   }
+ 
+-  bool explicit_old_window = !new_window.value_or(true);
++  // ArcMod: an agent that chose a profile isn't given a window it didn't ask for.
++  bool explicit_old_window =
++      !new_window.value_or(!(MayChooseWindow() && browser_context_id &&
++                             profile->IsRegularProfile()));
+   if (explicit_old_window && !target_browser_interface) {
+     return protocol::Response::ServerError(
+         "Failed to open new tab - "
+@@ -197,6 +345,21 @@ protocol::Response TargetHandler::CreateTarget(
          "Creating a target with a local URL is not allowed");
    }
  
++  // ArcMod: Navigate() would open these in an ordinary window.
++  if (window_id && profile->IsOffTheRecord() &&
++      !IsURLAllowedInIncognito(gurl)) {
++    return protocol::Response::ServerError(
++        "This address can't be opened in an incognito window");
++  }
++
 +  // ArcMod: the tab isn't marked as an agent's before it exists, so its first
 +  // address is checked here.
 +  const auto& agent_tab_hook = arcmod::GetAgentTabCreatedHook();
@@ -904,12 +1145,22 @@ index 179b933833..174308d34c 100644
    create_new_window = !target_browser_interface;
  
    const bool set_window_position = left || top || width || height;
-@@ -234,6 +244,9 @@ protocol::Response TargetHandler::CreateTarget(
+@@ -230,10 +393,19 @@ protocol::Response TargetHandler::CreateTarget(
+       profile, gurl, ui::PAGE_TRANSITION_AUTO_TOPLEVEL, create_new_window,
+       create_in_background, target_browser_interface);
+ 
++  // ArcMod: a tab in the background doesn't bring its window forward.
++  if (MayChooseWindow() && create_in_background && !create_new_window) {
++    params.window_action = NavigateParams::WindowAction::kNoAction;
++  }
++
+   Navigate(&params);
    if (!params.navigated_or_inserted_contents) {
      return protocol::Response::ServerError("Failed to open a new tab");
    }
 +  if (!agent_tab_hook.is_null()) {
-+    agent_tab_hook.Run(params.navigated_or_inserted_contents);
++    agent_tab_hook.Run(params.navigated_or_inserted_contents,
++                       create_in_background);
 +  }
  
    if (set_window_position) {
@@ -1469,7 +1720,7 @@ index efab23b347..8839f561d7 100644
  #include "content/public/browser/preloading.h"
  #include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/render_process_host.h"
-@@ -178,6 +181,18 @@ - (BOOL)canNavigateInDirection:(history_swiper::NavigationDirection)direction
+@@ -178,6 +181,18 @@
      return NO;
    }
  
@@ -1488,7 +1739,7 @@ index efab23b347..8839f561d7 100644
    if (direction == history_swiper::kForwards) {
      return chrome::CanGoForward(webContents);
    } else {
-@@ -192,6 +207,19 @@ - (void)navigateInDirection:(history_swiper::NavigationDirection)direction
+@@ -192,6 +207,19 @@
      return;
    }
  

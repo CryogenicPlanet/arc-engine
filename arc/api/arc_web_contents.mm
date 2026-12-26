@@ -363,6 +363,17 @@ class AgentPage final : public content::WebContentsObserver, public content::Web
     return Blocks(handle->GetWebContents(), handle->GetURL());
   }
 
+  static void MarkCreated(content::WebContents* contents, bool in_background) {
+    CreateForWebContents(contents);
+    FromWebContents(contents)->in_background_ = in_background;
+    // Chromium shows a browser's first tab.
+    if (in_background) { contents->WasHidden(); }
+  }
+  static bool IsNewInBackground(content::WebContents* contents) {
+    AgentPage* page = FromWebContents(contents);
+    return page && page->in_background_;
+  }
+
   // Only a new page: a link can also end up in a tab the person already had. The person's own click counts in the new
   // page too, because a meeting link often opens a tab that starts the app.
   static void MarkOpened(content::WebContents* source, content::WebContents* opened) {
@@ -387,6 +398,7 @@ class AgentPage final : public content::WebContentsObserver, public content::Web
     MarkOpened(web_contents(), opened);
   }
   base::TimeTicks person_acted_;
+  bool in_background_ = false;
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
 WEB_CONTENTS_USER_DATA_KEY_IMPL(AgentPage);
@@ -1661,8 +1673,10 @@ void InstallNavigationPolicy() {
         registry.AddThrottle(std::make_unique<CoreNavigationPolicyThrottle>(registry));
         compass::webkit::MaybeAddPresentAsThrottle(registry);
       });
-  arcmod::GetAgentTabCreatedHook() =
-      base::BindRepeating([](content::WebContents* contents) { AgentPage::CreateForWebContents(contents); });
+  arcmod::GetAgentTabCreatedHook() = base::BindRepeating(&AgentPage::MarkCreated);
+  arcmod::GetAppWindowIdHook() = base::BindRepeating([](BrowserWindowInterface* browser) {
+    return ArcUTF8([ArcBrowser wrapperForBrowser:browser].windowIdentifier);
+  });
   // ArcMod's app side shows the site in Safari's engine instead, as for a refused license.
   compass::webkit::WebKitPlayerFactoryImpl::SetFailedCallback(
       base::BindRepeating([](content::WebContents* contents, bool unsure) {
@@ -1674,6 +1688,8 @@ void InstallNavigationPolicy() {
 }
 
 bool AgentMayNotOpen(content::WebContents* source, const GURL& url) { return AgentPage::Blocks(source, url); }
+
+bool AgentWantsBackground(content::WebContents* contents) { return AgentPage::IsNewInBackground(contents); }
 
 void MarkOpenedFrom(content::WebContents* source, content::WebContents* opened) {
   AgentPage::MarkOpened(source, opened);

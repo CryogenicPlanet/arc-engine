@@ -6,6 +6,7 @@
 #include "arc/browser/extensions_bridge.h"
 #include "arc/browser/link_opening.h"
 #import <objc/message.h>
+#import <objc/runtime.h>
 #include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/memory/weak_ptr.h"
@@ -160,6 +161,17 @@ namespace {
 bool g_app_is_placing_page = false;
 // True while the app itself selects a tab.
 bool g_app_is_selecting_tab = false;
+// True while the app hears of a tab that an agent opened in the background. For every new tab, also one in the
+// background, the app brings its window to the front and then itself in front of other apps.
+bool g_windows_stay_put = false;
+
+void LetWindowsStayPut(Class cls, SEL selector) {
+  Method method = class_getInstanceMethod(cls, selector);
+  auto original = reinterpret_cast<void (*)(id, SEL, uintptr_t)>(method_getImplementation(method));
+  method_setImplementation(method, imp_implementationWithBlock(^(id target, uintptr_t argument) {
+    if (!g_windows_stay_put) { original(target, selector, argument); }
+  }));
+}
 
 // The native BrowserWindowCreateParams constructor and GetType bridge use
 // these exact Chrome ordinals; fail compilation if a later Chromium changes it.
@@ -590,7 +602,10 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
         [current webContents] != native.get()) { return; }
     id<ArcCoreBrowserDelegate> delegate = [owner coreDelegate];
     if ([delegate respondsToSelector:@selector(browser:didCreateNewWebContents:isActive:)]) {
-      [delegate browser:owner didCreateNewWebContents:current isActive:active];
+      // Chromium selects a browser's first tab, and then the app would show it, even from another Space.
+      const bool in_background = arc::AgentWantsBackground(native.get());
+      const base::AutoReset<bool> staying(&g_windows_stay_put, in_background);
+      [delegate browser:owner didCreateNewWebContents:current isActive:active && !in_background];
     }
   }));
 }
@@ -785,6 +800,12 @@ struct ArcBrowserHolder : base::SupportsUserData::Data {
                       BrowserWindowInterface::CreationStatus::kOk) {
     return nil;
   }
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    LetWindowsStayPut(NSWindow.class, @selector(makeKeyAndOrderFront:));
+    LetWindowsStayPut(NSApplication.class, @selector(activateIgnoringOtherApps:));
+    if (@available(macOS 14, *)) { LetWindowsStayPut(NSApplication.class, @selector(activate)); }
+  });
   BrowserWindowCreateParams params(profile, false);
   params.should_trigger_session_restore = false;
   params.window = new arc::ArcBrowserWindow();

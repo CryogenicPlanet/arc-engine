@@ -84,17 +84,20 @@ Dialogs that belong to a window (`CreateBrowserModalDialogViews`) are sheets on 
 
 ## Who may debug the browser (`arc/browser/arc_agent_access.mm`, `arc_agent_identity.mm`)
 
-With remote debugging on in `chrome://inspect`, Chrome asks about every connection. For an app in the list in
+With remote debugging on in `chrome://inspect`, ArcMod asks about every connection. For an app in the list in
 `arc_agent_identity.mm` the question also has "Always Allow", and then that app connects without it.
 
-- **Who it is.** From the connection's port to the one process that has its other end open, then up its parents. Each one's
-  running code is checked against the known apps' signatures by audit token, so a process ID that's used again doesn't
-  matter. Names and paths don't count. The nearest known app is the one that's asking, also when another one started it.
-  Chrome's ordinary question comes if two processes have the connection open, or if macOS can't check one of the programs
-  on the way up. An update that replaces or deletes a running program's file does that, and that program could be a nearer
-  agent. A socket that one process is sending to another (`SCM_RIGHTS`) is in no process's list, so a copy on its way isn't
-  noticed. To add an app, read its requirement from an official release (`codesign -d -r-`), with both the team and the exact
-  identifier: "codex" alone could be anyone's.
+- **Where it asks.** Over the ArcMod window in front, whichever profile it has, or in a window of its own if there's none
+  that can take it (Little Arc can't). Chrome's own dialog needs a window of the profile used last. With only an incognito
+  window it refused every connection without asking.
+- **Who it is.** From the connection's port to the one process that has its other end open, then up its parents. Each
+  one's running code is checked against the known apps' signatures by audit token, so a process ID that's used again
+  doesn't matter. Names and paths don't count. The nearest known app is the one that's asking, also when another one
+  started it. The ordinary question, without a name, comes if two processes have the connection open, or if macOS can't
+  check one of the programs on the way up. An update that replaces or deletes a running program's file does that, and
+  that program could be a nearer agent. A socket that one process is sending to another (`SCM_RIGHTS`) is in no
+  process's list, so a copy on its way isn't noticed. To add an app, read its requirement from an official release
+  (`codesign -d -r-`), with both the team and the exact identifier: "codex" alone could be anyone's.
 - **What's saved.** The app's ID in Local State (`arcmod.allowed_agents`), with an HMAC. The key comes from the Keychain
   password through HKDF (`KeychainKeyProvider::GetArcModSigningKey()`). OSCrypt's own encryption isn't proof of who wrote
   something: it falls back to a public key, and pages can have text of their choice encrypted with the real one. Only the
@@ -105,6 +108,20 @@ With remote debugging on in `chrome://inspect`, Chrome asks about every connecti
   signed list counts in any folder that ArcMod is started with.
 - **Tests.** The app "Test Agent" is signed by anyone, so it only exists when the bundle identifier is ArcMod's validation
   app *and* the test Keychain is in use. The test Keychain's key is public, so a list signed with it counts nowhere else.
+
+## Where an agent's tab opens (`target_handler.cc`, `arc_browser.mm`)
+
+`Target.getArcModWindows` lists the windows and the loaded profiles, and `Target.createTarget` takes a `windowId`. Only a
+connection to the whole browser has them: not one to a page, and not an extension.
+
+- **Windows.** Arc has one Chromium browser per profile in each window, so a window is listed once for each profile, with
+  the same `arcWindowId`. Pop-ups and Little Arc can't take a tab and aren't listed.
+- **No second choice.** If the window is gone or can't take the tab, it's an error, never another window. A profile that
+  isn't loaded stays that way. An incognito window also needs `incognito: true`, so an agent can't end up there by mistake.
+- **In the background.** Chromium selects a browser's first tab, and Arc shows a tab that's selected, even from another
+  Space. For every new tab Arc also brings its window and then itself to the front. While Arc hears of an agent's
+  background tab, `arc_browser.mm` says it isn't selected and holds both calls back.
+- **Not known here.** Which Space a window shows. If it shows no page, `front` can name the wrong one of its profiles.
 
 ## FairPlay (`arc/third_party/compass/`)
 
