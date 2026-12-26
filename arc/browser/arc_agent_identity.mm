@@ -271,20 +271,30 @@ Found<Owner> OnlyOwner(const net::IPEndPoint& peer, const net::IPEndPoint& serve
 
   std::optional<Owner> owner;
   bool shared = false;
+  int waits = 0;
   for (const pid_t pid : pids) {
     if (pid <= 0 || pid == getpid()) {
       continue;
     }
     // Both calls give 0 for an error, but reading also does for a process with nothing open.
-    errno = 0;
-    const int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
-    std::vector<proc_fdinfo> files(static_cast<size_t>(std::max(needed, 0)) / sizeof(proc_fdinfo) + 32);
-    const int read =
-        proc_pidinfo(pid, PROC_PIDLISTFDS, 0, files.data(), static_cast<int>(files.size() * sizeof(proc_fdinfo)));
-    if (read <= 0) {
-      if (const int error = errno; error != 0 && ReadProcess(pid)) {
+    std::vector<proc_fdinfo> files;
+    int read = 0;
+    while (true) {
+      errno = 0;
+      const int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
+      files.resize(static_cast<size_t>(std::max(needed, 0)) / sizeof(proc_fdinfo) + 32);
+      read = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, files.data(), static_cast<int>(files.size() * sizeof(proc_fdinfo)));
+      const int error = errno;
+      if (read > 0 || error == 0 || !ReadProcess(pid)) {
+        break;
+      }
+      // One that's quitting can't be read, but is still in the list for a moment. All of them together get 0.2 seconds.
+      if (error != ESRCH || ++waits > 20) {
         return Doubt(base::StrCat({"can't see what's open, error ", base::NumberToString(error)}), pid);
       }
+      base::PlatformThread::Sleep(base::Milliseconds(10));
+    }
+    if (read <= 0) {
       continue;
     }
     files.resize(static_cast<size_t>(read) / sizeof(proc_fdinfo));
@@ -405,8 +415,8 @@ Found<const AgentApp*> LookUp(const net::IPEndPoint& peer, const net::IPEndPoint
 }  // namespace
 
 const AgentApp* FindAgentApp(const net::IPEndPoint& peer, const net::IPEndPoint& server) {
-  // Some doubts pass by themselves. A program that starts another one shares its connections with it for a moment, and one
-  // that's quitting can't be read. Each try checks everything again.
+  // Some doubts pass by themselves: a program that starts another one shares its connections with it for a moment. Each try
+  // checks everything again.
   constexpr int kTries = 5;
   const base::ScopedBlockingCall waits(FROM_HERE, base::BlockingType::WILL_BLOCK);
   for (int i = 1;; ++i) {

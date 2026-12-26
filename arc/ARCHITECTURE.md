@@ -119,9 +119,10 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
   signed list counts in any folder that ArcMod is started with.
 - **What arcmod's permission means.** Every program can run arcmod, so it's a permission for all of them, and for the whole
   browser. ArcMod itself doesn't have the hardened runtime, so a program of this user could also change ArcMod in memory.
-- **Doubts that pass.** A program that starts another one shares the connection with it for a moment, and macOS can't read
-  one that's quitting. So a look-up that can't tell is done again from the start, five times within a second. The test app
-  logs why ("can't tell who connects").
+- **Doubts that pass.** A program that starts another one shares the connection with it for a moment. So a look-up that
+  can't tell is done again from the start, five times, usually within a second. The test app logs why ("can't tell who
+  connects"). macOS can't read a process that's quitting. With many of those, each try would meet another one, so a try
+  waits for them to go, up to 0.2 seconds in all.
 - **Tests.** The app "Test Agent" is signed by anyone, so it only exists when the bundle identifier is ArcMod's validation
   app *and* the test Keychain is in use. The test Keychain's key is public, so a list signed with it counts nowhere else.
 
