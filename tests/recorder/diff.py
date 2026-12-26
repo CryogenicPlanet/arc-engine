@@ -68,6 +68,21 @@ def normalize_native_view_return(event, value, normalized_value, approved_class)
     return f"@typed:nativeView:anNSView#{normalized.group(2)}@"
 
 
+def expected_input_event(value):
+    # Arc sends the typed string. Our setter and getter must supply the empty
+    # placeholder. Change only the golden side and only an exact edit payload.
+    if not isinstance(value, str):
+        return value
+    match = re.fullmatch(r'(\{"input":\{"id":[1-9][0-9]*,"value":)("(?:[^"\\]|\\.)*")\}\}', value)
+    if match:
+        try:
+            json.loads(match[2])
+        except ValueError:
+            return value
+        return match[1] + '""}}'
+    return value
+
+
 def favicon_header_args(event, args):
     # Exact recorded callback identity; other URL clients retain strict comparison.
     if ((event.get("ev"), event.get("dir"), event.get("kind"),
@@ -172,7 +187,7 @@ def is_last_visit_epoch(event, identities, phase, selector, value):
             and isinstance(value, str) and POSITIVE_EPOCH_STRING.fullmatch(value))
 
 
-def load(path, by_caller=False, fixture_images=(), fixture_counts=None, object_ids=None, google_q=False, google_q_status=None, require_callers=False, native_view_scope=None):
+def load(path, by_caller=False, fixture_images=(), fixture_counts=None, object_ids=None, google_q=False, google_q_status=None, require_callers=False, native_view_scope=None, golden=False):
     events = []
     raw_events = []
     boundary_rows = 0
@@ -291,6 +306,9 @@ def load(path, by_caller=False, fixture_images=(), fixture_counts=None, object_i
         key = (e["dir"], e["kind"], e["cls"], e["sel"])
         if e["ev"] == "call":
             args = favicon_header_args(e, aliases.rewrite_field(e, "args", e.get("args")))
+            if (golden and key == ("->engine", "-", "ArcWebContents", "setInputEvent:")
+                    and isinstance(args, list) and len(args) == 1):
+                args = [expected_input_event(args[0])]
             native_session_id = None
             if key == SESSION_GROUP_CALLBACK and isinstance(args, list) and len(args) > 1:
                 args = list(args)
@@ -316,6 +334,8 @@ def load(path, by_caller=False, fixture_images=(), fixture_counts=None, object_i
                     if google_q_status is not None and value != e.get("ret"):
                         google_q_status["valuesChanged"] += 1
                     value = aliases.rewrite_field(e, "ret", value)
+                    if golden and key == ("->engine", "-", "ArcWebContents", "inputEvent"):
+                        value = expected_input_event(value)
                     if key == SESSION_IDENTIFIER:
                         c["ret"] = json.dumps(session_id(value), sort_keys=True)
                     else:
@@ -372,7 +392,7 @@ def main():
     native_view_scope = {name: {} for name in ("golden", "ours")}
     effective_native_view_tags = True
     try:
-        g, gcb = load(golden, by_caller, fixture_images, fixture_counts["golden"],
+        g, gcb = load(golden, by_caller, fixture_images, fixture_counts["golden"], golden=True,
                       google_q=effective_google_q, google_q_status=google_status.get("golden"), require_callers=args.compare_boundary_arguments,
                       native_view_scope=native_view_scope["golden"])
         o, ocb = load(ours, by_caller, fixture_images, fixture_counts["ours"],
@@ -385,7 +405,7 @@ def main():
                 # Google value changes on EITHER side. Retain the baseline.
                 effective_google_q = False
                 fixture_counts = {name: {image: {"call": 0, "ret": 0} for image in sorted(fixture_images)} for name in ("golden", "ours")}
-                g, gcb = load(golden, by_caller, fixture_images, fixture_counts["golden"], require_callers=args.compare_boundary_arguments,
+                g, gcb = load(golden, by_caller, fixture_images, fixture_counts["golden"], golden=True, require_callers=args.compare_boundary_arguments,
                               native_view_scope=native_view_scope["golden"])
                 o, ocb = load(ours, by_caller, fixture_images, fixture_counts["ours"], require_callers=args.compare_boundary_arguments,
                               native_view_scope=native_view_scope["ours"])
@@ -398,7 +418,7 @@ def main():
             # equal return. Reloading must not create/move its first mismatch.
             effective_native_view_tags = False
             fixture_counts = {name: {image: {"call": 0, "ret": 0} for image in sorted(fixture_images)} for name in ("golden", "ours")}
-            g, gcb = load(golden, by_caller, fixture_images, fixture_counts["golden"],
+            g, gcb = load(golden, by_caller, fixture_images, fixture_counts["golden"], golden=True,
                           google_q=effective_google_q, google_q_status=google_status.get("golden"),
                           require_callers=args.compare_boundary_arguments, native_view_scope={"enabled": False})
             o, ocb = load(ours, by_caller, fixture_images, fixture_counts["ours"],
