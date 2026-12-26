@@ -13,8 +13,6 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/json/json_writer.h"
-#include "base/values.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
@@ -314,27 +312,12 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     return form.IsNull() || target.To<blink::WebElement>().GetAttribute("name").IsEmpty() ? 0 : form.GetDomNodeId();
   }
 
-  // Also one that a site's "show password" button has made readable: autofill's type remembers that it was a password.
-  static bool IsPassword(const blink::WebFormControlElement& field) {
-    return field.FormControlTypeForAutofill() == blink::mojom::FormControlType::kInputPassword ||
-           field.GetAttribute("autocomplete").Utf8().find("password") != std::string::npos;
-  }
-
   void OnDOMEvent(bool is_input, blink::WebDOMEvent event) {
     const blink::WebNode target = event.Target();
     if (target.IsNull() || !host_.is_bound()) {
       return;
     }
-    base::DictValue details;
-    details.Set("id", target.GetDomNodeId());
-    if (is_input && target.IsElementNode() && target.To<blink::WebElement>().IsFormControlElement()) {
-      // Arc's engine sends passwords too, and the app keeps the last value without using it. Ours stay in the page.
-      const auto field = target.To<blink::WebFormControlElement>();
-      details.Set("value", IsPassword(field) ? std::string() : field.Value().Utf8());
-    }
-    base::DictValue payload;
-    payload.Set(is_input ? "input" : "click", std::move(details));
-    host_->ReportUserInput(base::WriteJson(payload).value_or(std::string()), is_input);
+    host_->ReportUserInput(target.GetDomNodeId(), is_input);
     // Setting a value from script sends no event, but a script's click() on a box does, and some scripts send their own.
     // Those count only once someone has touched the page: a site's own boxes often work that way. Without a script on the
     // stack it's a person, or an app that types for them. An event from the browser's own video or sound controls comes

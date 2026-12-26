@@ -10,9 +10,9 @@ interface RendererHost {
   // The frame's focused element changed: `editable` for text fields and editable content, `password` for
   // password fields (ArcWebContents undoable/freeform/passwordTextFieldActive).
   FocusedFieldChanged(bool editable, bool password);
-  // A DOM input or click event, as ArcWebContents.inputEvent JSON: {"input":{"id":N,"value":…}} or
-  // {"click":{"id":N}}, N being the target's DOM node id. `text_edit` marks input events.
-  ReportUserInput(string event_json, bool text_edit);
+  // The DOM target and event kind only. The browser supplies Arc's empty
+  // placeholder for an edit. Field contents never belong in this message.
+  ReportUserInput(int32 node_id, bool text_edit);
   // Someone changed a form or text on the page: ticked a box, chose an option, a date, a color or a file, or typed. Once
   // per document, and again for the next change after ChangedFormSent. A page that fills in its own form before anyone has touched it doesn't count.
   FormChangedByUser();
