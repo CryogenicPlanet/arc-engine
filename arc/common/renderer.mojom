@@ -10,9 +10,9 @@ interface RendererHost {
   // The frame's focused element changed: `editable` for text fields and editable content, `password` for
   // password fields (ArcWebContents undoable/freeform/passwordTextFieldActive).
   FocusedFieldChanged(bool editable, bool password);
-  // A DOM input or click event, as ArcWebContents.inputEvent JSON: {"input":{"id":N,"value":…}} or
-  // {"click":{"id":N}}, N being the target's DOM node id. `text_edit` marks input events.
-  ReportUserInput(string event_json, bool text_edit);
+  // The DOM target and event kind only. The browser supplies Arc's empty
+  // placeholder for an edit. Field contents never belong in this message.
+  ReportUserInput(int32 node_id, bool text_edit);
   // Protected media in the frame got a key it can play with. Once per document.
   ProtectedMediaPlayed(string key_system);
   // It didn't, and nothing else in the frame got one in the next seconds. `gave_up`: the page closed its sessions unanswered, which can also be

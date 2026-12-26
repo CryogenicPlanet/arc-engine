@@ -12,8 +12,6 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/json/json_writer.h"
-#include "base/values.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
@@ -296,14 +294,7 @@ class RenderFrameAgent final : public content::RenderFrameObserver,
     if (target.IsNull() || !host_.is_bound()) {
       return;
     }
-    base::DictValue details;
-    details.Set("id", target.GetDomNodeId());
-    if (is_input && target.IsElementNode() && target.To<blink::WebElement>().IsFormControlElement()) {
-      details.Set("value", target.To<blink::WebFormControlElement>().Value().Utf8());
-    }
-    base::DictValue payload;
-    payload.Set(is_input ? "input" : "click", std::move(details));
-    host_->ReportUserInput(base::WriteJson(payload).value_or(std::string()), is_input);
+    host_->ReportUserInput(target.GetDomNodeId(), is_input);
   }
 
   void InstallAdBlockFilter() {

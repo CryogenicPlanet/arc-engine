@@ -124,7 +124,7 @@ class RendererBridge : public content::WebContentsObserver,
     if (wrapper.passwordTextFieldActive != password) wrapper.passwordTextFieldActive = password;
   }
 
-  void ReportUserInput(const std::string& event_json, bool text_edit) override {
+  void ReportUserInput(int32_t node_id, bool text_edit) override {
     if (!CurrentFrameBelongsHere()) {
       return;
     }
@@ -133,7 +133,10 @@ class RendererBridge : public content::WebContentsObserver,
       if (!wrapper.hasDirtyTextField) wrapper.hasDirtyTextField = YES;
       if (!wrapper.hadFormOrUserEdits) wrapper.hadFormOrUserEdits = YES;
     }
-    wrapper.inputEvent = base::SysUTF8ToNSString(event_json);
+    // ADK.WebInputEvent requires a string even when the app only needs the edit.
+    wrapper.inputEvent = text_edit
+        ? [NSString stringWithFormat:@"{\"input\":{\"id\":%d,\"value\":\"\"}}", node_id]
+        : [NSString stringWithFormat:@"{\"click\":{\"id\":%d}}", node_id];
   }
 
   // ArcMod's app side (mods/local/SafariStreaming.m) can play the page in Safari's engine instead. An embed from another
