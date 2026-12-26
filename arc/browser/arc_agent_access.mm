@@ -133,10 +133,26 @@ std::map<std::string_view, std::vector<base::OnceClosure>>& Connections() {
 enum class Choice { kCancel, kAllow, kAlwaysAllow };
 
 std::u16string WhatItWants(const AgentApp* app) {
-  return app ? base::StrCat({base::UTF8ToUTF16(app->name),
-                             u" wants full control over this browser to debug it. This includes access to your saved "
-                             u"data, cookies and site data, and the ability to navigate to any URL."})
-             : l10n_util::GetStringUTF16(IDS_DEV_TOOLS_CONNECTION_DIALOG_MESSAGE_PART_1);
+  if (!app) {
+    return l10n_util::GetStringUTF16(IDS_DEV_TOOLS_CONNECTION_DIALOG_MESSAGE_PART_1);
+  }
+  if (app->is_arcmod()) {
+    return u"arcmod, ArcMod's tool for coding agents, wants full control over this browser. It can see and use all your "
+           u"open tabs, open any site, and get at your saved data, cookies and site data, signed in as you.";
+  }
+  return base::StrCat({base::UTF8ToUTF16(app->name),
+                       u" wants full control over this browser to debug it. This includes access to your saved data, "
+                       u"cookies and site data, and the ability to navigate to any URL."});
+}
+
+std::u16string WhatAlwaysMeans(const AgentApp& app) {
+  if (app.is_arcmod()) {
+    return u"Always Allow is for every program on this Mac that uses arcmod, until you remove it in Settings → ArcMod. "
+           u"They can then use everything you're signed in to, without asking.";
+  }
+  return base::StrCat({u"Always Allow is for every ", base::UTF8ToUTF16(app.name),
+                       u" session and every program it runs, until you remove it in Settings → ArcMod. They can then use "
+                       u"everything you're signed in to."});
 }
 
 // The ArcMod window in front, whichever profile it has. Chrome looks for a browser of the profile used last instead, and
@@ -197,10 +213,7 @@ class Question : public ui::DialogModelDelegate {
         .AddParagraph(ui::DialogModelLabel(WhatItWants(app)))
         .AddParagraph(ui::DialogModelLabel(IDS_DEV_TOOLS_CONNECTION_DIALOG_MESSAGE_PART_2));
     if (can_remember) {
-      builder.AddParagraph(ui::DialogModelLabel(base::StrCat(
-          {u"Always Allow is for every ", base::UTF8ToUTF16(app->name),
-           u" session and every program it runs, until you remove it in Settings → ArcMod. They can then use everything "
-           u"you're signed in to."})));
+      builder.AddParagraph(ui::DialogModelLabel(WhatAlwaysMeans(*app)));
       builder.AddExtraButton(
           base::BindRepeating(&Question::AlwaysAllow, base::Unretained(question)),
           ui::DialogModel::Button::Params().SetLabel(base::StrCat({u"Always Allow ", base::UTF8ToUTF16(app->name)})));
@@ -361,4 +374,12 @@ void RemoveAllowedAgentApp(std::string_view id) {
 
 __attribute__((constructor)) static void InstallAgentAccess() {
   arcmod::GetDebuggerConnectionHook() = base::BindRepeating(&arc::OnDebuggerConnection);
+  // This also runs in the helper processes, which never get this far.
+  [NSNotificationCenter.defaultCenter
+      addObserverForName:NSApplicationDidFinishLaunchingNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification*) {
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ arc::ReadOwnArcMod(); });
+              }];
 }

@@ -96,9 +96,17 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
   doesn't matter. Names and paths don't count. The nearest known app is the one that's asking, also when another one
   started it. The ordinary question, without a name, comes if two processes have the connection open, or if macOS can't
   check one of the programs on the way up. An update that replaces or deletes a running program's file does that, and
-  that program could be a nearer agent. A socket that one process is sending to another (`SCM_RIGHTS`) is in no
-  process's list, so a copy on its way isn't noticed. To add an app, read its requirement from an official release
-  (`codesign -d -r-`), with both the team and the exact identifier: "codex" alone could be anyone's.
+  that program could be a nearer agent. A copy of the socket that's on its way to another process (`SCM_RIGHTS`) is in
+  no process's list, but the kernel marks the socket as shared. Only if the owner has a second copy itself, as a shell
+  does, can't that be told apart. To add an app, read its requirement from an official release (`codesign -d -r-`), with
+  both the team and the exact identifier: "codex" alone could be anyone's.
+- **arcmod** (`Contents/Helpers/arcmod`) has no Developer ID, so it's recognized by its hash. The kernel knows ArcMod's
+  own hash, that covers the seal (`CodeResources`), and the seal has arcmod's hash. The file itself proves nothing: any
+  program of this user can replace it. The running program must have that hash, the hardened runtime, no entitlements,
+  no debugger (also not earlier) and no code from other files, and must have opened the connection itself. A copy
+  elsewhere is the same program and counts. What arcmod starts isn't arcmod, and arcmod isn't the agent that started it.
+  An arcmod with another hash, such as one from before an update, is a program like any other: the app that started it can
+  be the one that's asking. If macOS can't check it, because its file was replaced, it's the ordinary question.
 - **What's saved.** The app's ID in Local State (`arcmod.allowed_agents`), with an HMAC. The key comes from the Keychain
   password through HKDF (`KeychainKeyProvider::GetArcModSigningKey()`). OSCrypt's own encryption isn't proof of who wrote
   something: it falls back to a public key, and pages can have text of their choice encrypted with the real one. Only the
@@ -107,6 +115,8 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
 - **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
   put back an older copy of Local State from when the app was allowed. The signature isn't tied to a data folder either: a
   signed list counts in any folder that ArcMod is started with.
+- **What arcmod's permission means.** Every program can run arcmod, so it's a permission for all of them, and for the whole
+  browser. ArcMod itself doesn't have the hardened runtime, so a program of this user could also change ArcMod in memory.
 - **Doubts that pass.** A program that starts another one shares the connection with it for a moment, and macOS can't read
   one that's quitting. So a look-up that can't tell is done again from the start, five times within a second. The test app
   logs why ("can't tell who connects").
