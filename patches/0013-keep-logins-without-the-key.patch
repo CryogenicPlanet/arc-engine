@@ -1,5 +1,20 @@
+diff --git a/chrome/browser/resources/settings/site_settings/all_sites.ts b/chrome/browser/resources/settings/site_settings/all_sites.ts
+index 52b82c1aca..a199801b78 100644
+--- a/chrome/browser/resources/settings/site_settings/all_sites.ts
++++ b/chrome/browser/resources/settings/site_settings/all_sites.ts
+@@ -853,6 +853,10 @@ export class AllSitesElement extends AllSitesElementBase {
+     for (let index = this.filteredList_.length - 1; index >= 0; index--) {
+       this.clearDataForSiteGroupIndex_(index);
+     }
++    // ArcMod: sites with nothing but unread cookies aren't in the list.
++    if (!this.isFiltered_()) {
++      chrome.send('clearAllSitesCookies');
++    }
+     // Needed to update the filteredList_ for the "No sites found" text to
+     // appear.
+     this.forceListUpdate_();
 diff --git a/chrome/browser/ui/webui/settings/site_settings_handler.cc b/chrome/browser/ui/webui/settings/site_settings_handler.cc
-index 509215e667..b8e2324b0c 100644
+index 509215e667..ed3404136d 100644
 --- a/chrome/browser/ui/webui/settings/site_settings_handler.cc
 +++ b/chrome/browser/ui/webui/settings/site_settings_handler.cc
 @@ -15,6 +15,7 @@
@@ -57,7 +72,18 @@ index 509215e667..b8e2324b0c 100644
  }  // namespace
  
  // static
-@@ -1118,6 +1151,10 @@ void SiteSettingsHandler::HandleClearUnpartitionedUsage(
+@@ -840,6 +873,10 @@ void SiteSettingsHandler::RegisterMessages() {
+       base::BindRepeating(
+           &SiteSettingsHandler::HandleClearSiteGroupDataAndCookies,
+           base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "clearAllSitesCookies",
++      base::BindRepeating(&SiteSettingsHandler::HandleClearAllSitesCookies,
++                          base::Unretained(this)));
+   web_ui()->RegisterMessageCallback(
+       "recordAction",
+       base::BindRepeating(&SiteSettingsHandler::HandleRecordAction,
+@@ -1118,6 +1155,10 @@ void SiteSettingsHandler::HandleClearUnpartitionedUsage(
      affected_origins.emplace_back(https_origin);
    }
  
@@ -68,7 +94,7 @@ index 509215e667..b8e2324b0c 100644
    RemoveNonModelData(affected_origins);
  }
  
-@@ -1141,6 +1178,11 @@ void SiteSettingsHandler::HandleClearPartitionedUsage(
+@@ -1141,6 +1182,11 @@ void SiteSettingsHandler::HandleClearPartitionedUsage(
        net::SchemefulSite(ConvertEtldToOrigin(*group_etld_plus1, false));
    browsing_data_model_->RemovePartitionedBrowsingData(
        origin.host(), http_top_level_site, base::DoNothing());
@@ -80,7 +106,7 @@ index 509215e667..b8e2324b0c 100644
  }
  
  void SiteSettingsHandler::HandleSetDefaultValueForContentType(
-@@ -2547,6 +2589,15 @@ void SiteSettingsHandler::HandleClearSiteGroupDataAndCookies(
+@@ -2547,9 +2593,29 @@ void SiteSettingsHandler::HandleClearSiteGroupDataAndCookies(
      }
    }
  
@@ -95,6 +121,35 @@ index 509215e667..b8e2324b0c 100644
 +
    RemoveNonModelData(affected_origins);
  }
+ 
++void SiteSettingsHandler::HandleClearAllSitesCookies(
++    const base::ListValue& args) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    return;
++  }
++  profile_->GetDefaultStoragePartition()
++      ->GetCookieManagerForBrowserProcess()
++      ->DeleteCookies(network::mojom::CookieDeletionFilter::New(),
++                      base::DoNothing());
++}
++
+ void SiteSettingsHandler::HandleRecordAction(const base::ListValue& args) {
+   const auto& list = args;
+   CHECK_EQ(1U, list.size());
+diff --git a/chrome/browser/ui/webui/settings/site_settings_handler.h b/chrome/browser/ui/webui/settings/site_settings_handler.h
+index 39a1bd2a25..214df3f59f 100644
+--- a/chrome/browser/ui/webui/settings/site_settings_handler.h
++++ b/chrome/browser/ui/webui/settings/site_settings_handler.h
+@@ -226,6 +226,10 @@ class SiteSettingsHandler
+   // Clear web storage data and cookies for a site group.
+   void HandleClearSiteGroupDataAndCookies(const base::ListValue& args);
+ 
++  // ArcMod: "Delete all data" also deletes the cookies of sites that aren't
++  // listed because their cookies couldn't be read.
++  void HandleClearAllSitesCookies(const base::ListValue& args);
++
+   // Gets the list of content types that are blocked at the OS level.
+   void HandleGetSystemDeniedPermissions(const base::ListValue& args);
  
 diff --git a/components/cookie_config/cookie_store_util.cc b/components/cookie_config/cookie_store_util.cc
 index 2a0c713fe1..1c00ffe0a8 100644
