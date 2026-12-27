@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
@@ -21,7 +22,9 @@
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
+#include "components/os_crypt/common/os_crypt_switches.h"
 #include "components/version_info/version_info.h"
+#include "content/public/common/content_switches.h"
 
 #define ARC_EXPORT __attribute__((visibility("default")))
 
@@ -145,6 +148,23 @@ void AppendFeatures(std::vector<std::string>& args, const std::string& switch_na
   args.push_back(prefix + feature);
 }
 
+// With these switches, any program that starts the app gets every signed-in session, and nobody is asked. Chrome refuses
+// them on its default folder too. With the test Keychain's key, the person's logins can't be read. Chromium's own reader
+// decides what counts: it also takes one dash and spaces, and nothing after "--".
+void RemoveDebuggingSwitches(std::vector<std::string>& args) {
+  if (base::CommandLine(args).HasSwitch(os_crypt::switches::kUseMockKeychain)) {
+    return;
+  }
+  const size_t removed = std::erase_if(args, [](const std::string& arg) {
+    const base::CommandLine alone({std::string(), arg});
+    return alone.HasSwitch(switches::kRemoteDebuggingPort) || alone.HasSwitch(switches::kRemoteDebuggingPipe);
+  });
+  if (removed) {
+    LOG(ERROR) << "Ignored --remote-debugging-port or --remote-debugging-pipe: any program could use your logins without "
+                  "asking. Turn on chrome://inspect/#remote-debugging instead, which asks you, or give a --user-data-dir.";
+  }
+}
+
 }  // namespace
 
 id ArcBrowserApplicationDelegateObject() {
@@ -247,6 +267,7 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
     // default, so that nobody can start it on a copied profile. The app's own folder is this engine's default, and
     // it holds data that Arc's engine wrote. A folder given on the command line stays protected.
     AppendFeatures(args, "disable-features", "KeychainKeyProviderUserDataDirProtection");
+    RemoveDebuggingSwitches(args);
   }
 
   static base::NoDestructor<std::vector<const char*>> argv;

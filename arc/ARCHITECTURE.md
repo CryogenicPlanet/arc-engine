@@ -114,6 +114,9 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
   `+arcmodRemoveAllowedAgent:`), which also ends the app's connections.
 - **Pages with the protocol.** `Target.exposeDevToolsProtocol` gives a page what the connection has. In Chrome the page keeps
   it until it closes. Here it's taken back when the session that gave it ends, so also after Remove.
+- **The command line.** `--remote-debugging-port` and `--remote-debugging-pipe` ask nobody, so on the app's own data folder
+  they're ignored, with a line in the log, as Chrome does since 136. They work with a `--user-data-dir` and with the test
+  Keychain's key, for tests and agents' own copies.
 - **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
   put back an older copy of Local State from when the app was allowed. The signature isn't tied to a data folder either: a
   signed list counts in any folder that ArcMod is started with.
