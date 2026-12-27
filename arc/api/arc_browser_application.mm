@@ -346,8 +346,9 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
 }
 
 // Chromium 156 only reports encryption availability asynchronously (OSCryptAsync's Encryptor), but the
-// app asks synchronously right after initialize: and treats NO as a warning state. Report available;
-// OSCryptAsync itself still decides how data is encrypted.
+// app asks synchronously right after initialize:. On NO it says that the logins couldn't be loaded, and only lets the
+// person quit. Those who always refuse the Keychain's question could then never use ArcMod, so this stays YES, and
+// ArcMod shows an alert of its own when it hears "ArcModKeyUnavailable" (keychain_key_provider.mm).
 - (BOOL)isEncryptionAvailable {
   return YES;
 }

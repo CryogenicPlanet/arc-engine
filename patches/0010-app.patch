@@ -592,8 +592,31 @@ index 127fcf3bc7..2636e5bb25 100644
    // Testing -------------------------------------------------------------------
  
    // Runs `flushed` after the backend has processed all other pre-existing
+diff --git a/components/os_crypt/common/keychain_password_mac.h b/components/os_crypt/common/keychain_password_mac.h
+index c4cf9c0f83..31ad3a3bdb 100644
+--- a/components/os_crypt/common/keychain_password_mac.h
++++ b/components/os_crypt/common/keychain_password_mac.h
+@@ -5,6 +5,8 @@
+ #ifndef COMPONENTS_OS_CRYPT_COMMON_KEYCHAIN_PASSWORD_MAC_H_
+ #define COMPONENTS_OS_CRYPT_COMMON_KEYCHAIN_PASSWORD_MAC_H_
+ 
++#include <MacTypes.h>
++
+ #include <string>
+ 
+ #include "base/memory/raw_ref.h"
+@@ -34,7 +36,8 @@ class KeychainPassword {
+   // If one exists then it is fetched from the Keychain and returned.
+   // If the user disallows access to the Keychain (or an error occurs) then an
+   // empty string is returned.
+-  std::string GetPassword() const;
++  // ArcMod: `lookup_error` gets the Keychain's answer when that lookup failed.
++  std::string GetPassword(OSStatus* lookup_error = nullptr) const;
+ 
+   // The service and account names used in Chrome's Safe Storage keychain item.
+   static KeychainNameType& GetServiceName();
 diff --git a/components/os_crypt/common/keychain_password_mac.mm b/components/os_crypt/common/keychain_password_mac.mm
-index 212b930952..b8366f4ead 100644
+index 212b930952..2582b16030 100644
 --- a/components/os_crypt/common/keychain_password_mac.mm
 +++ b/components/os_crypt/common/keychain_password_mac.mm
 @@ -35,8 +35,10 @@ namespace {
@@ -609,6 +632,25 @@ index 212b930952..b8366f4ead 100644
  #endif
  
  // These values are persisted to logs. Entries should not be renumbered and
+@@ -88,7 +90,7 @@ KeychainPassword::KeychainPassword(KeychainV2& keychain)
+ 
+ KeychainPassword::~KeychainPassword() = default;
+ 
+-std::string KeychainPassword::GetPassword() const {
++std::string KeychainPassword::GetPassword(OSStatus* lookup_error) const {
+   FindGenericPasswordResult uma_result;
+   absl::Cleanup log_uma_result = [&uma_result] {
+     base::UmaHistogramEnumeration("OSCrypt.Mac.FindGenericPasswordResult",
+@@ -110,6 +112,9 @@ std::string KeychainPassword::GetPassword() const {
+   }
+ 
+   OSSTATUS_LOG(ERROR, password.error()) << "Keychain lookup failed";
++  if (lookup_error) {
++    *lookup_error = password.error();
++  }
+   uma_result = FindGenericPasswordResult::kErrorOccurred;
+   base::UmaHistogramSparse("OSCrypt.Mac.FindGenericPasswordError",
+                            password.error());
 diff --git a/components/password_manager/core/browser/import/password_importer.cc b/components/password_manager/core/browser/import/password_importer.cc
 index f4c48ca758..0ec27c9e62 100644
 --- a/components/password_manager/core/browser/import/password_importer.cc

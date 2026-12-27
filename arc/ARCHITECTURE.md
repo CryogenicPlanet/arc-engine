@@ -142,6 +142,8 @@ deletes the cookies and resets the protected settings, and with developer mode t
 - **An upgrade of the cookie database** that changes the values waits for a start with the key.
 - **Protected settings** keep their older check, the HMAC, which needs no key.
 - Chromium asks the Keychain once per start, so a key that's there later counts from the next start.
+- **The person is told** by ArcMod, on the notification `ArcModKeyUnavailable`: `error` (0 if there was no key and a new one
+  couldn't be saved) and `locked`. ArcMod says that the logins are still there, so only an engine that keeps them may post it.
 
 ## ArcMod's own actions for agents (`arc_mod_handler.cc`, `arc_ui_agents.mm`)
 
