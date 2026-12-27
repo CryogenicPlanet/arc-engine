@@ -2,6 +2,7 @@
 // one off the list, but it can't add one), and ArcMod's own actions, that an allowed connection asks for (ArcMod.call).
 #import "arc/api/arc_internal.h"
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -21,9 +22,10 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 
-// Either a result or an error, on the main thread. Only the first answer counts.
+// Either a result or an error, from any thread. Only the first answer counts.
 typedef void (^ArcModReply)(NSDictionary* result, NSString* error);
-// Whether the caller still waits: NO once its connection ended, for example because the user took the access back.
+// Whether the caller still waits: NO once its connection ended, for example because the user took the access back. Only
+// on the main thread.
 typedef BOOL (^ArcModWanted)(void);
 typedef void (^ArcModCallHandler)(NSString* name, NSDictionary* arguments, ArcModReply reply, ArcModWanted wanted);
 typedef void (^ArcModEventsWantedHandler)(BOOL wanted);
@@ -40,9 +42,12 @@ std::string ToUTF8(NSString* text) {
 }
 
 // Nullopt for what JSON doesn't have: dates, NaN and other objects. Whole numbers that a page couldn't tell from the next
-// one count too, and what's nested so deeply that it may contain itself.
-std::optional<base::Value> ToValue(id object, int depth = 0) {
-  if (depth > 100) {
+// one count too, and what's nested so deeply that it may contain itself. `left` is how much JSON may still come, at least a
+// byte for each value and character, and 0 if that wasn't enough: a list can hold the same one many times over.
+std::optional<base::Value> ToValue(id object, size_t& left, int depth = 0) {
+  const size_t least = 1 + ([object isKindOfClass:NSString.class] ? static_cast<NSString*>(object).length : 0);
+  left -= std::min(least, left);
+  if (left == 0 || depth > 100) {
     return std::nullopt;
   }
   if (object == NSNull.null) {
@@ -65,7 +70,7 @@ std::optional<base::Value> ToValue(id object, int depth = 0) {
   if ([object isKindOfClass:NSArray.class]) {
     base::ListValue list;
     for (id item in static_cast<NSArray*>(object)) {
-      std::optional<base::Value> value = ToValue(item, depth + 1);
+      std::optional<base::Value> value = ToValue(item, left, depth + 1);
       if (!value) {
         return std::nullopt;
       }
@@ -76,11 +81,12 @@ std::optional<base::Value> ToValue(id object, int depth = 0) {
   if ([object isKindOfClass:NSDictionary.class]) {
     base::DictValue dict;
     for (id key in static_cast<NSDictionary*>(object)) {
-      std::optional<base::Value> value = ToValue(static_cast<NSDictionary*>(object)[key], depth + 1);
-      if (!value || ![key isKindOfClass:NSString.class]) {
+      std::optional<base::Value> name = ToValue(key, left, depth + 1);
+      std::optional<base::Value> value = ToValue(static_cast<NSDictionary*>(object)[key], left, depth + 1);
+      if (!value || !name || !name->is_string()) {
         return std::nullopt;
       }
-      dict.Set(ToUTF8(key), std::move(*value));
+      dict.Set(name->GetString(), std::move(*value));
     }
     return base::Value(std::move(dict));
   }
@@ -89,7 +95,11 @@ std::optional<base::Value> ToValue(id object, int depth = 0) {
 
 // What ArcMod gave, as plain data, or what's wrong with it.
 arcmod::AgentAnswer ToDict(NSDictionary* data) {
-  std::optional<base::Value> value = ToValue(data);
+  size_t left = arcmod::kMaxAgentMessage;
+  std::optional<base::Value> value = ToValue(data, left);
+  if (left == 0) {
+    return base::unexpected("Too large");
+  }
   if (!value || !value->is_dict()) {
     return base::unexpected("ArcMod's answer isn't plain data");
   }
@@ -115,8 +125,10 @@ arcmod::AgentAnswer ToDict(NSDictionary* data) {
   return self;
 }
 - (void)answer:(arcmod::AgentAnswer)answer {
-  if (_done) {
-    content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(std::move(_done), std::move(answer)));
+  @synchronized(self) {
+    if (_done) {
+      content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(std::move(_done), std::move(answer)));
+    }
   }
 }
 - (void)dealloc {
@@ -126,23 +138,35 @@ arcmod::AgentAnswer ToDict(NSDictionary* data) {
 
 namespace {
 
+// Runs what ArcMod gave. Chromium ends the browser if an exception leaves a task. False if there was one.
+bool RunGuarded(void (^block)()) {
+  @try {
+    block();
+    return true;
+  } @catch (id thrown) {  // Any object: @throw takes more than NSException.
+    LOG(ERROR) << "ArcMod failed: " << base::SysNSStringToUTF8([thrown description]);
+    return false;
+  }
+}
+
 void CallArcMod(ArcModCallHandler handler, const std::string& name, const std::string& json,
                 base::RepeatingCallback<bool()> wanted, base::OnceCallback<void(arcmod::AgentAnswer)> done) {
   NSDictionary* arguments =
       [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json.data() length:json.size()] options:0 error:nil];
   CoreAgentReply* once = [[CoreAgentReply alloc] initWithCallback:std::move(done)];
-  handler(
-      base::SysUTF8ToNSString(name), arguments,
-      ^(NSDictionary* result, NSString* error) {
-        if (error) {
-          [once answer:base::unexpected(ToUTF8(error))];
-        } else if (result) {
-          [once answer:ToDict(result)];
-        } else {
-          [once answer:base::unexpected("ArcMod didn't answer")];
-        }
-      },
-      ^BOOL { return wanted.Run(); });
+  ArcModReply reply = ^(NSDictionary* result, NSString* error) {
+    if (error) {
+      [once answer:base::unexpected(ToUTF8(error))];
+    } else if (result) {
+      [once answer:ToDict(result)];
+    } else {
+      [once answer:base::unexpected("ArcMod didn't answer")];
+    }
+  };
+  NSString* action = base::SysUTF8ToNSString(name);
+  if (!RunGuarded(^{ handler(action, arguments, reply, ^BOOL { return wanted.Run(); }); })) {
+    [once answer:base::unexpected("ArcMod failed")];
+  }
 }
 
 struct EventsWanted {
@@ -159,7 +183,8 @@ void TellEventsWanted() {
   const bool wanted = !arcmod::GetAgentEventListeners().empty();
   if (events.handler && events.told != wanted) {
     events.told = wanted;
-    events.handler(wanted);
+    ArcModEventsWantedHandler handler = events.handler;
+    RunGuarded(^{ handler(wanted); });
   }
 }
 

@@ -139,8 +139,10 @@ and wording are in ArcMod.dylib, so a new one needs no engine build.
 - **How long.** The handler belongs to the session. When that ends, nothing waits for its calls any more, its late
   answers go nowhere and its events stop. An action that takes several turns asks `wanted()` before it changes something.
 - **When.** Each call starts in a task of its own, in order, because an action can end the connection it came from.
-- **The answer** comes once, in a task of its own. Letting go of `reply` counts as "ArcMod didn't answer", and so do 30
-  seconds without one.
+- **The answer** comes once, in a task of its own, from any thread. Letting go of `reply` counts as "ArcMod didn't
+  answer", and so do 30 seconds without one.
+- **Exceptions.** Chromium ends the browser if one leaves a task. One in ArcMod's handler counts as "ArcMod failed". An
+  action that takes several turns has to catch its own in the later ones.
 - **Data.** At most 1 MiB of JSON each way. A date, NaN, a whole number from 2^53 on or another object fails the call
   instead of being changed. Only half a character pair, which JSON can't have, becomes U+FFFD.
 - **Events.** ArcMod hears when the first session wants them and when the last one stops, so it has nothing to watch in
@@ -148,9 +150,9 @@ and wording are in ArcMod.dylib, so a new one needs no engine build.
 
 ## Where an agent's tab opens (`target_handler.cc`, `arc_browser.mm`)
 
-`Target.getArcModWindows` lists the windows and the loaded profiles, and `Target.createTarget` takes a `windowId`. Only a
-connection to the whole browser has them: not one to a page, not an extension, and not a page that a connection exposed the
-protocol to, which Chromium trusts (`IsAllowedDebuggingConnection()`).
+`Target.getArcModWindows` lists the windows and the loaded profiles, and `Target.createTarget` takes a `windowId`. They're
+for the same connections as the domain above: only those the person allowed. For every new tab, also one from a test's port,
+the engine passes over pop-ups and Little Arc, and leaves the window of a background tab where it is.
 
 - **Windows.** Arc has one Chromium browser per profile in each window, so a window is listed once for each profile, with
   the same `arcWindowId`. Pop-ups and Little Arc can't take a tab and aren't listed. `BrowsersInOrder()` puts the window in
