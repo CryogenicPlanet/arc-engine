@@ -7,21 +7,32 @@
 
 #import "arc/api/arc_internal.h"
 
+#include <errno.h>
+#include <sys/stat.h>
+
 #include <string>
 #include <vector>
 
 #include "base/check.h"
+#include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/app/chrome_main.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/common/chrome_switches.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
+#include "components/os_crypt/common/os_crypt_switches.h"
+#include "components/ui_devtools/switches.h"
 #include "components/version_info/version_info.h"
+#include "content/public/common/content_switches.h"
 
 #define ARC_EXPORT __attribute__((visibility("default")))
 
@@ -124,25 +135,53 @@ std::unique_ptr<ScopedKeepAlive>& AppKeepAlive() {
   return *keep_alive;
 }
 
+// Chromium's own reader decides what's a switch: it also takes one dash and spaces.
 bool HasSwitch(const std::vector<std::string>& args, const std::string& name) {
-  for (const std::string& arg : args) {
-    if (arg == "--" + name || arg.starts_with("--" + name + "=")) {
-      return true;
-    }
-  }
-  return false;
+  return base::CommandLine(args).HasSwitch(name);
+}
+bool IsSwitch(const std::string& arg, const std::string& name) {
+  return HasSwitch({std::string(), arg}, name);
 }
 
-// Adds |feature| to --<switch_name>=..., merging with a value already on the command line.
+// Adds |feature| to --<switch_name>=... Given twice, only the last one counts for Chromium, so there's one afterwards.
 void AppendFeatures(std::vector<std::string>& args, const std::string& switch_name, const std::string& feature) {
-  const std::string prefix = "--" + switch_name + "=";
-  for (std::string& arg : args) {
-    if (arg.starts_with(prefix)) {
-      arg += "," + feature;
-      return;
-    }
+  const std::string given = base::CommandLine(args).GetSwitchValueUTF8(switch_name);
+  std::erase_if(args, [&](const std::string& arg) { return IsSwitch(arg, switch_name); });
+  args.push_back("--" + switch_name + "=" + (given.empty() ? "" : given + ",") + feature);
+}
+
+// Whether `given` is the app's own folder, also through a link, "..", another case of letters or
+// /System/Volumes/Data. True as well if that can't be told.
+bool IsOwnFolder(const base::FilePath& given, const base::FilePath& own) {
+  // Chromium does so in a moment. If both name the same new folder, now both exist.
+  base::CreateDirectory(given);
+  struct stat a, b;
+  if (stat(given.value().c_str(), &a) != 0) {
+    return true;
   }
-  args.push_back(prefix + feature);
+  if (stat(own.value().c_str(), &b) != 0) {
+    return errno != ENOENT;
+  }
+  return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+// With the debugging port or pipe, any program that starts the app could use every signed-in session, and nobody is
+// asked. Chrome refuses them on its default folder too. --enable-ui-devtools can click in Chromium's dialogs, also in
+// the one that asks about a connection, so it goes for every folder. With the test Keychain's key, the person's logins
+// can't be read.
+void RemoveDebuggingSwitches(std::vector<std::string>& args, bool own_folder) {
+  if (HasSwitch(args, os_crypt::switches::kUseMockKeychain)) {
+    return;
+  }
+  const size_t removed = std::erase_if(args, [own_folder](const std::string& arg) {
+    return IsSwitch(arg, ui_devtools::switches::kEnableUiDevTools) ||
+           (own_folder &&
+            (IsSwitch(arg, switches::kRemoteDebuggingPort) || IsSwitch(arg, switches::kRemoteDebuggingPipe)));
+  });
+  if (removed) {
+    LOG(ERROR) << "Ignored --remote-debugging-port, --remote-debugging-pipe or --enable-ui-devtools: any program could "
+                  "use your logins without asking. Turn on chrome://inspect/#remote-debugging instead, which asks you.";
+  }
 }
 
 }  // namespace
@@ -175,7 +214,12 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   std::vector<std::string>& args = ArgvStorage();
   args.clear();
   for (NSString* arg in config.argv) {
-    args.push_back(base::SysNSStringToUTF8(arg));
+    const std::string text = base::SysNSStringToUTF8(arg);
+    // Chromium reads no switch after this, so also none of those below.
+    if (base::TrimWhitespaceASCII(text, base::TRIM_ALL) == "--") {
+      break;
+    }
+    args.push_back(text);
   }
   if (args.empty()) {
     args.push_back(base::SysNSStringToUTF8(NSBundle.mainBundle.executablePath));
@@ -239,14 +283,22 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
   // A built-in extension, "Gemini in Chrome", with which Google's sites ask whether that feature is there and open it.
   // It loads even with Glic off, and Arc's engine doesn't have it.
   AppendFeatures(args, "disable-features", "ApiGlicPrivate");
-  if (!HasSwitch(args, "user-data-dir") && config.profilePath.length) {
+  if (config.profilePath.length) {
     // The app passes its Application Support folder; like Arc's engine, keep Chromium's data in "User Data" there.
-    args.push_back("--user-data-dir=" +
-                   base::SysNSStringToUTF8([config.profilePath stringByAppendingPathComponent:@"User Data"]));
-    // Chromium reads no existing ("v10") logins or protected settings in a data folder other than its built-in
-    // default, so that nobody can start it on a copied profile. The app's own folder is this engine's default, and
-    // it holds data that Arc's engine wrote. A folder given on the command line stays protected.
-    AppendFeatures(args, "disable-features", "KeychainKeyProviderUserDataDirProtection");
+    const base::FilePath own(
+        base::SysNSStringToUTF8([config.profilePath stringByAppendingPathComponent:@"User Data"]));
+    const base::FilePath given = base::CommandLine(args).GetSwitchValuePath(switches::kUserDataDir);
+    if (given.empty()) {
+      args.push_back("--user-data-dir=" + own.value());
+    }
+    const bool own_folder = given.empty() || IsOwnFolder(given, own);
+    if (own_folder) {
+      // Chromium reads no existing ("v10") logins or protected settings in a data folder other than its built-in
+      // default, so that nobody can start it on a copied profile, and it deletes the cookies that it can't read. The
+      // app's own folder is this engine's default, and it holds data that Arc's engine wrote. Others stay protected.
+      AppendFeatures(args, "disable-features", "KeychainKeyProviderUserDataDirProtection");
+    }
+    RemoveDebuggingSwitches(args, own_folder);
   }
 
   static base::NoDestructor<std::vector<const char*>> argv;

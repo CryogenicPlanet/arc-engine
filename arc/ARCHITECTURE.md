@@ -114,6 +114,11 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
   `+arcmodRemoveAllowedAgent:`), which also ends the app's connections.
 - **Pages with the protocol.** `Target.exposeDevToolsProtocol` gives a page what the connection has. In Chrome the page keeps
   it until it closes. Here it's taken back when the session that gave it ends, so also after Remove.
+- **The command line.** `--remote-debugging-port` and `--remote-debugging-pipe` ask nobody, so they're ignored on the app's
+  own data folder, however `--user-data-dir` names it, with a line in the log. Chrome does the same since 136. They're also
+  ignored wherever this process can read v10 logins, such as on a copy with that protection switched off
+  (`remote_debugging_server.cc`). `--enable-ui-devtools` could click Allow, so it's ignored on every folder. With the test
+  Keychain's key, all three work.
 - **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
   put back an older copy of Local State from when the app was allowed. The signature isn't tied to a data folder either: a
   signed list counts in any folder that ArcMod is started with.
@@ -126,11 +131,34 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
 - **Tests.** The app "Test Agent" is signed by anyone, so it only exists when the bundle identifier is ArcMod's validation
   app *and* the test Keychain is in use. The test Keychain's key is public, so a list signed with it counts nowhere else.
 
+## ArcMod's own actions for agents (`arc_mod_handler.cc`, `arc_ui_agents.mm`)
+
+The DevTools domain `ArcMod` (`arcmod_protocol.pdl`) lets an agent ask ArcMod for something: `ArcMod.call` with a name and
+arguments, and `ArcMod.changed` after `ArcMod.enable`. The engine only passes them on. The actions, their results, events
+and wording are in ArcMod.dylib, so a new one needs no engine build.
+
+- **Who.** Only a connection the person allowed when it asked, at the browser itself, and the browser sessions in it
+  (`IsAllowedDebuggingConnection()`). For everyone else the domain doesn't exist: a session in a page, a page with the
+  exposed protocol, an extension, and a port from the command line, where nobody is asked. `getArcModWindows` has the
+  same rule.
+- **How long.** The handler belongs to the session. When that ends, nothing waits for its calls any more, its late
+  answers go nowhere and its events stop. An action that takes several turns asks `wanted()` before it changes something.
+- **When.** Each call starts in a task of its own, in order, because an action can end the connection it came from.
+- **The answer** comes once, in a task of its own, from any thread. Letting go of `reply` counts as "ArcMod didn't
+  answer", and so do 30 seconds without one.
+- **Exceptions.** An action catches its own, as close as it can, and in its later turns nobody else does: Chromium ends the
+  browser if one leaves a task. The engine's catch around the handler ("ArcMod failed") is only the last resort, because
+  Chromium's code doesn't clean up when an exception passes through it.
+- **Data.** At most 1 MiB of JSON each way. A date, NaN, a whole number from 2^53 on or another object fails the call
+  instead of being changed. Only half a character pair, which JSON can't have, becomes U+FFFD.
+- **Events.** ArcMod hears when the first session wants them and when the last one stops, so it has nothing to watch in
+  between.
+
 ## Where an agent's tab opens (`target_handler.cc`, `arc_browser.mm`)
 
-`Target.getArcModWindows` lists the windows and the loaded profiles, and `Target.createTarget` takes a `windowId`. Only a
-connection to the whole browser has them: not one to a page, not an extension, and not a page that a connection exposed the
-protocol to, which Chromium trusts (`IsAllowedDebuggingConnection()`).
+`Target.getArcModWindows` lists the windows and the loaded profiles, and `Target.createTarget` takes a `windowId`. They're
+for the same connections as the domain above: only those the person allowed. For every new tab, also one from a test's port,
+the engine passes over pop-ups and Little Arc, and leaves the window of a background tab where it is.
 
 - **Windows.** Arc has one Chromium browser per profile in each window, so a window is listed once for each profile, with
   the same `arcWindowId`. Pop-ups and Little Arc can't take a tab and aren't listed. `BrowsersInOrder()` puts the window in
