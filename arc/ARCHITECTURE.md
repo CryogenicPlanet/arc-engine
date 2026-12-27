@@ -139,6 +139,7 @@ deletes the cookies and resets the protected settings, and with developer mode t
 - **Cookies** that it can't read stay in the database, and the store remembers them without their values. The person is
   signed out for that session, and cookies set in it are only in memory. The next start with the key has the old ones back,
   also if the site signed the person out in between. Deleting cookies, by a site or by the person, deletes the unread ones too.
+- **An upgrade of the cookie database** that changes the values waits for a start with the key.
 - **Protected settings** keep their older check, the HMAC, which needs no key.
 - Chromium asks the Keychain once per start, so a key that's there later counts from the next start.
 

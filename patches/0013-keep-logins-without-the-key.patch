@@ -1,3 +1,101 @@
+diff --git a/chrome/browser/ui/webui/settings/site_settings_handler.cc b/chrome/browser/ui/webui/settings/site_settings_handler.cc
+index 509215e667..b8e2324b0c 100644
+--- a/chrome/browser/ui/webui/settings/site_settings_handler.cc
++++ b/chrome/browser/ui/webui/settings/site_settings_handler.cc
+@@ -15,6 +15,7 @@
+ #include "base/barrier_closure.h"
+ #include "base/byte_size.h"
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/containers/flat_set.h"
+ #include "base/containers/to_value_list.h"
+ #include "base/debug/crash_logging.h"
+@@ -118,7 +119,10 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/permissions/api_permission.h"
+ #include "extensions/common/permissions/permissions_data.h"
++#include "net/cookies/cookie_partition_key.h"
++#include "net/cookies/cookie_partition_key_collection.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
+ #include "storage/common/file_system/file_system_util.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+@@ -634,6 +638,35 @@ void ResetHeuristicData(Profile* profile,
+   }
+ }
+ 
++// ArcMod: the model has only the cookies that could be read. This also deletes
++// the ones that match `filter` and that the network service keeps for a start
++// with the key: partitioned ones below `top_level_sites`, or unpartitioned ones
++// if that's empty.
++void DeleteUnreadCookies(
++    Profile* profile,
++    network::mojom::CookieDeletionFilterPtr filter,
++    const std::vector<net::SchemefulSite>& top_level_sites = {}) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    return;
++  }
++  base::flat_set<net::CookiePartitionKey> partitions;
++  for (const auto& site : top_level_sites) {
++    for (const bool cross_site : {false, true}) {
++      if (auto key = net::CookiePartitionKey::FromUntrustedInput(
++              site.Serialize(), cross_site);
++          key.has_value()) {
++        partitions.insert(*key);
++      }
++    }
++  }
++  filter->partitioned_state_only = !top_level_sites.empty();
++  filter->cookie_partition_key_collection =
++      net::CookiePartitionKeyCollection(std::move(partitions));
++  profile->GetDefaultStoragePartition()
++      ->GetCookieManagerForBrowserProcess()
++      ->DeleteCookies(std::move(filter), base::DoNothing());
++}
++
+ }  // namespace
+ 
+ // static
+@@ -1118,6 +1151,10 @@ void SiteSettingsHandler::HandleClearUnpartitionedUsage(
+     affected_origins.emplace_back(https_origin);
+   }
+ 
++  auto filter = network::mojom::CookieDeletionFilter::New();
++  filter->domain_without_dot = origin.host();
++  DeleteUnreadCookies(profile_, std::move(filter));
++
+   RemoveNonModelData(affected_origins);
+ }
+ 
+@@ -1141,6 +1178,11 @@ void SiteSettingsHandler::HandleClearPartitionedUsage(
+       net::SchemefulSite(ConvertEtldToOrigin(*group_etld_plus1, false));
+   browsing_data_model_->RemovePartitionedBrowsingData(
+       origin.host(), http_top_level_site, base::DoNothing());
++
++  auto filter = network::mojom::CookieDeletionFilter::New();
++  filter->domain_without_dot = origin.host();
++  DeleteUnreadCookies(profile_, std::move(filter),
++                      {https_top_level_site, http_top_level_site});
+ }
+ 
+ void SiteSettingsHandler::HandleSetDefaultValueForContentType(
+@@ -2547,6 +2589,15 @@ void SiteSettingsHandler::HandleClearSiteGroupDataAndCookies(
+     }
+   }
+ 
++  // Hosts with nothing but unread cookies aren't in the list of sites.
++  if (auto etld_plus1 = grouping_key.GetEtldPlusOne(); etld_plus1.has_value()) {
++    auto filter = network::mojom::CookieDeletionFilter::New();
++    filter->including_domains = std::vector<std::string>{*etld_plus1};
++    DeleteUnreadCookies(profile_, std::move(filter));
++    DeleteUnreadCookies(profile_, network::mojom::CookieDeletionFilter::New(),
++                        {https_top_level_site, http_top_level_site});
++  }
++
+   RemoveNonModelData(affected_origins);
+ }
+ 
 diff --git a/components/cookie_config/cookie_store_util.cc b/components/cookie_config/cookie_store_util.cc
 index 2a0c713fe1..1c00ffe0a8 100644
 --- a/components/cookie_config/cookie_store_util.cc
@@ -35,6 +133,37 @@ index 2a0c713fe1..1c00ffe0a8 100644
  void CookieOSCryptoDelegate::OnOsCryptReady(
      scoped_refptr<os_crypt_async::Encryptor> encryptor) {
    encryptor_ = std::move(encryptor);
+diff --git a/net/cookies/cookie_deletion_info.cc b/net/cookies/cookie_deletion_info.cc
+index 504617645a..dd38ac62eb 100644
+--- a/net/cookies/cookie_deletion_info.cc
++++ b/net/cookies/cookie_deletion_info.cc
+@@ -111,6 +111,11 @@ bool CookieDeletionInfo::Matches(const CanonicalCookie& cookie,
+     return false;
+   }
+ 
++  if (domain_without_dot.has_value() &&
++      cookie.DomainWithoutDot() != *domain_without_dot) {
++    return false;
++  }
++
+   if (name.has_value() && cookie.Name() != name)
+     return false;
+ 
+diff --git a/net/cookies/cookie_deletion_info.h b/net/cookies/cookie_deletion_info.h
+index 45b4828c71..81fc310178 100644
+--- a/net/cookies/cookie_deletion_info.h
++++ b/net/cookies/cookie_deletion_info.h
+@@ -121,6 +121,10 @@ struct NET_EXPORT CookieDeletionInfo {
+   // If has a value then cookie.Host() must equal |host|.
+   std::optional<std::string> host;
+ 
++  // ArcMod: if has a value then cookie.DomainWithoutDot() must equal it, for
++  // host cookies and domain cookies.
++  std::optional<std::string> domain_without_dot;
++
+   // If has a value then cookie.Name() must equal |name|.
+   std::optional<std::string> name;
+ 
 diff --git a/net/cookies/cookie_monster.cc b/net/cookies/cookie_monster.cc
 index 6e6a65160e..236f3ef6a9 100644
 --- a/net/cookies/cookie_monster.cc
@@ -97,10 +226,20 @@ index 61648f2cea..3ecfdd50f0 100644
  
  }  // namespace net
 diff --git a/net/extras/sqlite/sqlite_persistent_cookie_store.cc b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
-index 2d8514c065..21964f9e0c 100644
+index 2d8514c065..5fa9714082 100644
 --- a/net/extras/sqlite/sqlite_persistent_cookie_store.cc
 +++ b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
-@@ -408,6 +408,9 @@ class SQLitePersistentCookieStore::Backend
+@@ -318,6 +318,9 @@ namespace {
+ // expire them in decreasing order of use when we've reached the maximum
+ // number of cookies.
+ const int kCurrentVersionNumber = 24;
++// ArcMod: an upgrade that changes the values must not go on when MayDecryptLater
++// is true for one of them. See DoMigrateDatabaseSchema.
++static_assert(kCurrentVersionNumber == 24);
+ const int kCompatibleVersionNumber = 24;
+ 
+ }  // namespace
+@@ -408,6 +411,9 @@ class SQLitePersistentCookieStore::Backend
    // Batch a cookie deletion.
    void DeleteCookie(const CanonicalCookie& cc);
  
@@ -110,7 +249,7 @@ index 2d8514c065..21964f9e0c 100644
    size_t GetQueueLengthForTesting();
  
    // Post background delete of all cookies that match |cookies|.
-@@ -512,9 +515,13 @@ class SQLitePersistentCookieStore::Backend
+@@ -512,9 +518,13 @@ class SQLitePersistentCookieStore::Backend
        PendingOperationsMap;
    PendingOperationsMap pending_ GUARDED_BY(lock_);
    PendingOperationsMap::size_type num_pending_ GUARDED_BY(lock_) = 0;
@@ -125,7 +264,7 @@ index 2d8514c065..21964f9e0c 100644
    // Temporary buffer for cookies loaded from DB. Accumulates cookies to reduce
    // the number of messages sent to the client runner. Sent back in response to
    // individual load requests for domain keys or when all loading completes.
-@@ -533,6 +540,10 @@ class SQLitePersistentCookieStore::Backend
+@@ -533,6 +543,10 @@ class SQLitePersistentCookieStore::Backend
    bool first_load_and_notify_in_background_ = true;
  };
  
@@ -136,7 +275,7 @@ index 2d8514c065..21964f9e0c 100644
  namespace {
  
  // Possible values for the 'priority' column.
-@@ -926,6 +937,11 @@ bool SQLitePersistentCookieStore::Backend::LoadCookiesForDomains(
+@@ -926,6 +940,11 @@ bool SQLitePersistentCookieStore::Backend::LoadCookiesForDomains(
      return false;
    }
  
@@ -148,7 +287,7 @@ index 2d8514c065..21964f9e0c 100644
    std::vector<std::unique_ptr<CanonicalCookie>> cookies;
    absl::flat_hash_set<std::string> top_frame_site_keys_to_delete;
    std::vector<NonCanonicalCookieDeleteInfo> non_canonical_cookies_to_delete;
-@@ -945,7 +961,7 @@ bool SQLitePersistentCookieStore::Backend::LoadCookiesForDomains(
+@@ -945,7 +964,7 @@ bool SQLitePersistentCookieStore::Backend::LoadCookiesForDomains(
    if (ok) {
      base::AutoLock locked(lock_);
      std::move(cookies.begin(), cookies.end(), std::back_inserter(cookies_));
@@ -157,7 +296,7 @@ index 2d8514c065..21964f9e0c 100644
      // There were some cookies that were in database but could not be loaded
      // and handed over to CookieMonster. This is trouble since it means that
      // if some website tries to send them again, CookieMonster won't know to
-@@ -1026,6 +1042,7 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+@@ -1026,6 +1045,7 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
      std::string domain = statement.ColumnString(1);
      std::string value = statement.ColumnString(4);
      std::string encrypted_value = statement.ColumnString(13);
@@ -165,7 +304,7 @@ index 2d8514c065..21964f9e0c 100644
      const bool encrypted_and_plaintext_values =
          !value.empty() && !encrypted_value.empty();
      UMA_HISTOGRAM_BOOLEAN("Cookie.EncryptedAndPlaintextValues",
-@@ -1045,19 +1062,23 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+@@ -1045,19 +1065,23 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
          continue;
        }
        bool decrypt_ok = crypto_->DecryptString(encrypted_value, &value);
@@ -193,7 +332,7 @@ index 2d8514c065..21964f9e0c 100644
      }
  
      // If we can't create a CookiePartitionKey from SQL values, we delete any
-@@ -1094,6 +1115,13 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+@@ -1094,6 +1118,13 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
          DBCookieSourceTypeToCookieSourceType(
              static_cast<DBCookieSourceType>(statement.ColumnInt(18))),      //
          CanonicalCookieFromStorageCallSite::kSqlitePersistentCookieStore);  //
@@ -207,7 +346,19 @@ index 2d8514c065..21964f9e0c 100644
      if (cc) {
        DLOG_IF(WARNING, cc->CreationDate() > Time::Now())
            << "CreationDate too recent";
-@@ -1229,6 +1257,24 @@ void SQLitePersistentCookieStore::Backend::DeleteCookie(
+@@ -1173,6 +1204,11 @@ SQLitePersistentCookieStore::Backend::DoMigrateDatabaseSchema() {
+           decrypted_value = value;
+         } else {
+           if (!crypto_->DecryptString(encrypted_value, &decrypted_value)) {
++            if (crypto_->MayDecryptLater(encrypted_value)) {
++              // ArcMod: the database stays as it is, and a start with the key
++              // upgrades it. An older version here would count as corrupted.
++              return kCurrentVersionNumber;
++            }
+             RecordCookieLoadProblem(CookieLoadProblem::kDecryptFailed);
+             continue;
+           }
+@@ -1229,6 +1265,24 @@ void SQLitePersistentCookieStore::Backend::DeleteCookie(
    BatchOperation(PendingOperation::OperationType::kDelete, cc);
  }
  
@@ -232,7 +383,7 @@ index 2d8514c065..21964f9e0c 100644
  void SQLitePersistentCookieStore::Backend::BatchOperation(
      PendingOperation::OperationType op,
      const CanonicalCookie& cc) {
-@@ -1308,7 +1354,9 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
+@@ -1308,7 +1362,9 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
  
    sql::Statement add_statement(db()->GetCachedStatement(
        SQL_FROM_HERE,
@@ -243,7 +394,7 @@ index 2d8514c065..21964f9e0c 100644
        "value, encrypted_value, path, expires_utc, is_secure, is_httponly, "
        "last_access_utc, has_expires, is_persistent, priority, samesite, "
        "source_scheme, source_port, last_update_utc, source_type, "
-@@ -1396,6 +1444,9 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
+@@ -1396,6 +1452,9 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
            if (!add_statement.Run()) {
              DLOG(WARNING) << "Could not add a cookie to the DB.";
              RecordCookieCommitProblem(CookieCommitProblem::kAdd);
@@ -253,7 +404,7 @@ index 2d8514c065..21964f9e0c 100644
            }
            break;
  
-@@ -1420,6 +1471,11 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
+@@ -1420,6 +1479,11 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
            break;
  
          case PendingOperation::OperationType::kDelete:
@@ -265,7 +416,7 @@ index 2d8514c065..21964f9e0c 100644
            delete_statement.Reset(true);
            delete_statement.BindString(0, po->cc().Name());
            delete_statement.BindString(1, po->cc().Domain());
-@@ -1615,6 +1671,11 @@ void SQLitePersistentCookieStore::DeleteCookie(const CanonicalCookie& cc) {
+@@ -1615,6 +1679,11 @@ void SQLitePersistentCookieStore::DeleteCookie(const CanonicalCookie& cc) {
    backend_->DeleteCookie(cc);
  }
  
@@ -290,6 +441,18 @@ index ebc5848a0f..bada86fef3 100644
    void SetForceKeepSessionState() override;
    void SetBeforeCommitCallback(base::RepeatingClosure callback) override;
    void Flush(base::OnceClosure callback) override;
+diff --git a/services/network/cookie_manager.cc b/services/network/cookie_manager.cc
+index b980d4df59..38e92907c7 100644
+--- a/services/network/cookie_manager.cc
++++ b/services/network/cookie_manager.cc
+@@ -411,6 +411,7 @@ CookieDeletionInfo DeletionFilterToInfo(mojom::CookieDeletionFilterPtr filter) {
+   delete_info.name = std::move(filter->cookie_name);
+   delete_info.url = std::move(filter->url);
+   delete_info.host = std::move(filter->host_name);
++  delete_info.domain_without_dot = std::move(filter->domain_without_dot);
+ 
+   switch (filter->session_control) {
+     case mojom::CookieDeletionSessionControl::IGNORE_CONTROL:
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
 index 512fd635fa..e600ca0378 100644
 --- a/services/network/network_context.cc
@@ -319,6 +482,21 @@ index 512fd635fa..e600ca0378 100644
  void CookieOSCryptAsyncDelegate::InitCallback(
      mojo::Remote<network::mojom::CookieEncryptionProvider> lifetime,
      scoped_refptr<os_crypt_async::Encryptor> encryptor) {
+diff --git a/services/network/public/mojom/cookie_manager.mojom b/services/network/public/mojom/cookie_manager.mojom
+index 6ebca2a235..933a7df2e5 100644
+--- a/services/network/public/mojom/cookie_manager.mojom
++++ b/services/network/public/mojom/cookie_manager.mojom
+@@ -356,6 +356,10 @@ struct CookieDeletionFilter {
+   // Delete cookies from a particular host.
+   string? host_name;
+ 
++  // ArcMod: delete cookies of exactly this domain, given without a leading dot,
++  // host cookies and domain cookies.
++  string? domain_without_dot;
++
+   // Delete cookies which match the given URL.
+   // See https://tools.ietf.org/html/rfc6265, sections 5.1.{3,4} & 5.2.{5,6}
+   // for matching rules.  In general terms, secure cookies only match
 diff --git a/services/network/session_cleanup_cookie_store.cc b/services/network/session_cleanup_cookie_store.cc
 index 8f1a61fb4f..a57d1636ab 100644
 --- a/services/network/session_cleanup_cookie_store.cc
