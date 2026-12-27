@@ -114,9 +114,11 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
   `+arcmodRemoveAllowedAgent:`), which also ends the app's connections.
 - **Pages with the protocol.** `Target.exposeDevToolsProtocol` gives a page what the connection has. In Chrome the page keeps
   it until it closes. Here it's taken back when the session that gave it ends, so also after Remove.
-- **The command line.** `--remote-debugging-port` and `--remote-debugging-pipe` ask nobody, so on the app's own data folder
-  they're ignored, with a line in the log, as Chrome does since 136. They work with a `--user-data-dir` and with the test
-  Keychain's key, for tests and agents' own copies.
+- **The command line.** `--remote-debugging-port` and `--remote-debugging-pipe` ask nobody, so they're ignored on the app's
+  own data folder, however `--user-data-dir` names it, with a line in the log. Chrome does the same since 136. They're also
+  ignored wherever this process can read v10 logins, such as on a copy with that protection switched off
+  (`remote_debugging_server.cc`). `--enable-ui-devtools` could click Allow, so it's ignored on every folder. With the test
+  Keychain's key, all three work.
 - **What it doesn't stop.** A program that runs as the same user can start the real agent's app and connect from it, or
   put back an older copy of Local State from when the app was allowed. The signature isn't tied to a data folder either: a
   signed list counts in any folder that ArcMod is started with.
@@ -144,8 +146,9 @@ and wording are in ArcMod.dylib, so a new one needs no engine build.
 - **When.** Each call starts in a task of its own, in order, because an action can end the connection it came from.
 - **The answer** comes once, in a task of its own, from any thread. Letting go of `reply` counts as "ArcMod didn't
   answer", and so do 30 seconds without one.
-- **Exceptions.** Chromium ends the browser if one leaves a task. One in ArcMod's handler counts as "ArcMod failed". An
-  action that takes several turns has to catch its own in the later ones.
+- **Exceptions.** An action catches its own, as close as it can, and in its later turns nobody else does: Chromium ends the
+  browser if one leaves a task. The engine's catch around the handler ("ArcMod failed") is only the last resort, because
+  Chromium's code doesn't clean up when an exception passes through it.
 - **Data.** At most 1 MiB of JSON each way. A date, NaN, a whole number from 2^53 on or another object fails the call
   instead of being changed. Only half a character pair, which JSON can't have, becomes U+FFFD.
 - **Events.** ArcMod hears when the first session wants them and when the last one stops, so it has nothing to watch in

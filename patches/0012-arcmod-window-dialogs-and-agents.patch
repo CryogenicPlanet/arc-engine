@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/devtools/BUILD.gn b/chrome/browser/devtools/BUILD.gn
-index 6cab394b73..d8e7be95fc 100644
+index 6cab394b73..85eefbabbc 100644
 --- a/chrome/browser/devtools/BUILD.gn
 +++ b/chrome/browser/devtools/BUILD.gn
 @@ -29,6 +29,8 @@ if (enable_devtools_frontend) {
@@ -20,7 +20,19 @@ index 6cab394b73..d8e7be95fc 100644
    if (is_chromeos) {
      inputs += [ "cros_protocol.pdl" ]
      args += [ rebase_path("cros_protocol.pdl", root_build_dir) ]
-@@ -504,6 +508,8 @@ static_library("devtools") {
+@@ -460,7 +464,10 @@ static_library("devtools") {
+ 
+   if (is_mac) {
+     sources += [ "devtools_dock_tile_mac.mm" ]
+-    deps += [ "//chrome/browser/renderer_host:history_swiping_control" ]
++    deps += [
++      "//chrome/browser/renderer_host:history_swiping_control",
++      "//components/os_crypt/common:switches",
++    ]
+   } else {
+     sources += [ "devtools_dock_tile.cc" ]
+   }
+@@ -504,6 +511,8 @@ static_library("devtools") {
        "devtools_navigation_throttle.h",
        "protocol/ads_handler.cc",
        "protocol/ads_handler.h",
@@ -404,6 +416,58 @@ index afdcf3d545..64779182b5 100644
  };
  
  #endif  // CHROME_BROWSER_DEVTOOLS_PROTOCOL_TARGET_HANDLER_H_
+diff --git a/chrome/browser/devtools/remote_debugging_server.cc b/chrome/browser/devtools/remote_debugging_server.cc
+index 084c1427a6..0fcba99db1 100644
+--- a/chrome/browser/devtools/remote_debugging_server.cc
++++ b/chrome/browser/devtools/remote_debugging_server.cc
+@@ -10,8 +10,10 @@
+ #include <utility>
+ 
+ #include "base/command_line.h"
++#include "base/feature_list.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/path_service.h"
+@@ -25,10 +27,12 @@
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/devtools/features.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/common/chrome_features.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/common/chrome_paths_internal.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/common/pref_names.h"
++#include "components/os_crypt/common/os_crypt_switches.h"
+ #include "components/prefs/pref_change_registrar.h"
+ #include "components/prefs/pref_service.h"
+ #include "content/public/browser/devtools_agent_host.h"
+@@ -165,6 +169,23 @@ IsRemoteDebuggingAllowed(const std::optional<bool>& is_default_user_data_dir,
+     return base::unexpected(
+         RemoteDebuggingServer::NotStartedReason::kDisabledByPolicy);
+   }
++#if BUILDFLAG(IS_MAC)
++  // ArcMod: nobody is asked here, so not where this process can read logins
++  // saved on the person's own profile, for example on a copy of it. Those are
++  // the cases of BrowserProcessImpl's key provider, except for the test key.
++  const base::CommandLine& command_line =
++      *base::CommandLine::ForCurrentProcess();
++  if (command_line.HasSwitch("arcmod-host-app") &&
++      !command_line.HasSwitch(os_crypt::switches::kUseMockKeychain) &&
++      (is_default_user_data_dir.value_or(true) ||
++       !base::FeatureList::IsEnabled(
++           features::kKeychainKeyProviderUserDataDirProtection))) {
++    LOG(ERROR) << "Ignored --remote-debugging-port or --remote-debugging-pipe: "
++                  "this data folder can hold your own logins.";
++    return base::unexpected(
++        RemoteDebuggingServer::NotStartedReason::kNotRequested);
++  }
++#endif  // BUILDFLAG(IS_MAC)
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   constexpr bool default_user_data_dir_check_enabled = true;
 diff --git a/components/constrained_window/constrained_window_views.cc b/components/constrained_window/constrained_window_views.cc
 index cd235694d9..65cf4181a4 100644
 --- a/components/constrained_window/constrained_window_views.cc

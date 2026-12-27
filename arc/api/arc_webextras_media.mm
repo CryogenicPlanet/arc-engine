@@ -308,8 +308,9 @@ void ArcMediaObserver::MediaSessionPositionChanged(const std::optional<media_ses
 @end
 
 @implementation ArcWebContents (ArcModMedia)
-// For the ArcMod app side: whether the page plays something, also while it waits for data or seeks, when the position's rate
-// is 0. Nil if it never had a media session. Not the session's playback_state, which a page can hold at "playing".
+// For the ArcMod app side: whether the page plays something with sound, also while it waits for data or seeks, when the
+// position's rate is 0. Nil if it never had a media session. Not the session's playback_state, which a page can hold at
+// "playing".
 - (NSNumber*)arcmodMediaIsPlaying {
   content::WebContents* contents = [self webContents];
   auto* session = contents ? content::MediaSessionImpl::FromWebContents(contents) : nullptr;

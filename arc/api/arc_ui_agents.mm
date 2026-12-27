@@ -143,10 +143,13 @@ bool RunGuarded(void (^block)()) {
   @try {
     block();
     return true;
-  } @catch (id thrown) {  // Any object: @throw takes more than NSException.
-    LOG(ERROR) << "ArcMod failed: " << base::SysNSStringToUTF8([thrown description]);
-    return false;
+  } @catch (NSException* exception) {
+    // Not its reason, which can hold a title or an address.
+    LOG(ERROR) << "ArcMod failed: " << base::SysNSStringToUTF8(exception.name);
+  } @catch (...) {  // Another object, or a C++ exception.
+    LOG(ERROR) << "ArcMod failed";
   }
+  return false;
 }
 
 void CallArcMod(ArcModCallHandler handler, const std::string& name, const std::string& json,
