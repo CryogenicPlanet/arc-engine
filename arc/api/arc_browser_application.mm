@@ -144,10 +144,11 @@ bool IsSwitch(const std::string& arg, const std::string& name) {
 }
 
 // Adds |feature| to --<switch_name>=... Given twice, only the last one counts for Chromium, so there's one afterwards.
+// It drops a list with a character outside ASCII, and a feature named twice is as its first mention says.
 void AppendFeatures(std::vector<std::string>& args, const std::string& switch_name, const std::string& feature) {
-  const std::string given = base::CommandLine(args).GetSwitchValueUTF8(switch_name);
+  const std::string given = base::CommandLine(args).GetSwitchValueASCII(switch_name);
   std::erase_if(args, [&](const std::string& arg) { return IsSwitch(arg, switch_name); });
-  args.push_back("--" + switch_name + "=" + (given.empty() ? "" : given + ",") + feature);
+  args.push_back("--" + switch_name + "=" + feature + (given.empty() ? "" : "," + given));
 }
 
 // Whether `given` is the app's own folder, also through a link, "..", another case of letters or
@@ -294,9 +295,10 @@ ARC_EXPORT @interface ArcBrowserApplication : NSObject
     const bool own_folder = given.empty() || IsOwnFolder(given, own);
     if (own_folder) {
       // Chromium reads no existing ("v10") logins or protected settings in a data folder other than its built-in
-      // default, so that nobody can start it on a copied profile, and it deletes the cookies that it can't read. The
-      // app's own folder is this engine's default, and it holds data that Arc's engine wrote. Others stay protected.
-      AppendFeatures(args, "disable-features", "KeychainKeyProviderUserDataDirProtection");
+      // default, so that nobody can start it on a copied profile. The app's own folder is this engine's default, and it
+      // holds data that Arc's engine wrote. Others stay protected.
+      // The "*" leaves the other feature on, which gets the key.
+      AppendFeatures(args, "disable-features", "KeychainKeyProviderUserDataDirProtection,*UseKeychainKeyProvider");
     }
     RemoveDebuggingSwitches(args, own_folder);
   }
