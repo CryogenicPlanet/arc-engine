@@ -172,6 +172,12 @@ and wording are in ArcMod.dylib, so a new one needs no engine build.
 - **Events.** ArcMod hears when the first session wants them and when the last one stops, so it has nothing to watch in
   between.
 
+## Floating windows from an agent's page (`page_handler.cc`, `render_frame_host_impl.cc`)
+
+Chromium brings the browser to the front for a document picture-in-picture window, whichever page asks. So a session can
+refuse them for its page with `Page.setDocumentPictureInPictureAllowed`, before there's a window, and the page's request
+fails. The pages the person uses keep theirs: nothing is refused unless a session says so, and it ends with that session.
+
 ## Where an agent's tab opens (`target_handler.cc`, `arc_browser.mm`)
 
 `Target.getArcModWindows` lists the windows and the loaded profiles, and `Target.createTarget` takes a `windowId`. They're

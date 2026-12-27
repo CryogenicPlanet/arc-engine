@@ -806,6 +806,40 @@ index 107e08a782..0a6e60d7e7 100644
    raw_ptr<DevToolsManagerDelegate> delegate_;
    std::unique_ptr<DevToolsSocketFactory> socket_factory_;
    base::WeakPtrFactory<DevToolsHttpHandler> weak_factory_{this};
+diff --git a/content/browser/devtools/devtools_instrumentation.cc b/content/browser/devtools/devtools_instrumentation.cc
+index e098b09a70..b418f25436 100644
+--- a/content/browser/devtools/devtools_instrumentation.cc
++++ b/content/browser/devtools/devtools_instrumentation.cc
+@@ -1055,6 +1055,14 @@ bool IsPrerenderAllowed(FrameTree& frame_tree) {
+   return is_allowed;
+ }
+ 
++bool IsDocumentPictureInPictureAllowed(FrameTreeNode* ftn) {
++  bool is_allowed = true;
++  DispatchToAgents(ftn,
++                   &protocol::PageHandler::IsDocumentPictureInPictureAllowed,
++                   is_allowed);
++  return is_allowed;
++}
++
+ void WillInitiatePrerender(FrameTree& frame_tree) {
+   CHECK(frame_tree.is_prerendering(), base::NotFatalUntil::M159);
+   auto* wc = WebContentsImpl::FromFrameTreeNode(frame_tree.root());
+diff --git a/content/browser/devtools/devtools_instrumentation.h b/content/browser/devtools/devtools_instrumentation.h
+index 2d540b7ada..7f99b8b41c 100644
+--- a/content/browser/devtools/devtools_instrumentation.h
++++ b/content/browser/devtools/devtools_instrumentation.h
+@@ -399,6 +399,10 @@ void OnPrefetchBodyDataReceived(FrameTreeNode* frame_tree_node,
+ // Prerender
+ bool IsPrerenderAllowed(FrameTree& frame_tree);
+ void WillInitiatePrerender(FrameTree& frame_tree);
++
++// ArcMod: see Page.setDocumentPictureInPictureAllowed.
++bool IsDocumentPictureInPictureAllowed(FrameTreeNode* ftn);
++
+ void DidActivatePrerender(const NavigationRequest& nav_request,
+                           WebContents* initiator_web_contents);
+ void DidUpdatePrerenderStatus(
 diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browser/devtools/protocol/input_handler.cc
 index a769abea2a..c5450dfad0 100644
 --- a/content/browser/devtools/protocol/input_handler.cc
@@ -970,6 +1004,78 @@ index 4c25a8c1c2..841050db87 100644
    std::unique_ptr<Input::Frontend> frontend_;
    base::flat_set<std::unique_ptr<InputInjector>, base::UniquePtrComparator>
        injectors_;
+diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
+index 5a2a450ea5..277df46743 100644
+--- a/content/browser/devtools/protocol/page_handler.cc
++++ b/content/browser/devtools/protocol/page_handler.cc
+@@ -13,6 +13,7 @@
+ #include <vector>
+ 
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/memory/ref_counted.h"
+@@ -2913,6 +2914,10 @@ void PageHandler::IsPrerenderingAllowed(bool& is_allowed) {
+   is_allowed &= is_prerendering_allowed_;
+ }
+ 
++void PageHandler::IsDocumentPictureInPictureAllowed(bool& is_allowed) {
++  is_allowed &= is_document_picture_in_picture_allowed_;
++}
++
+ void PageHandler::ReadyToCommitNavigation(
+     NavigationRequest* navigation_request) {
+   if (navigation_request->GetReloadType() == ReloadType::NONE) {
+@@ -2947,6 +2952,20 @@ Response PageHandler::SetPrerenderingAllowed(bool is_allowed) {
+   return Response::Success();
+ }
+ 
++Response PageHandler::SetDocumentPictureInPictureAllowed(bool is_allowed) {
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app")) {
++    return Response::MethodNotFound("Only available in ArcMod");
++  }
++  Response response = AssureTopLevelActiveFrame();
++  if (response.IsError()) {
++    return response;
++  }
++
++  is_document_picture_in_picture_allowed_ = is_allowed;
++
++  return Response::Success();
++}
++
+ Response PageHandler::AssureTopLevelActiveFrame() {
+   if (!host_) {
+     return Response::ServerError(kErrorNotAttached);
+diff --git a/content/browser/devtools/protocol/page_handler.h b/content/browser/devtools/protocol/page_handler.h
+index 52c20e8506..e275352beb 100644
+--- a/content/browser/devtools/protocol/page_handler.h
++++ b/content/browser/devtools/protocol/page_handler.h
+@@ -125,6 +125,7 @@ class PageHandler : public DevToolsDomainHandler,
+       const BackForwardCacheCanStoreTreeResult* tree_result);
+ 
+   void IsPrerenderingAllowed(bool& is_allowed);
++  void IsDocumentPictureInPictureAllowed(bool& is_allowed);
+   void ReadyToCommitNavigation(NavigationRequest* navigation_request);
+ 
+   Response Enable(
+@@ -214,6 +215,7 @@ class PageHandler : public DevToolsDomainHandler,
+                                const Binary& data) override;
+ 
+   Response SetPrerenderingAllowed(bool is_allowed) override;
++  Response SetDocumentPictureInPictureAllowed(bool is_allowed) override;
+ 
+   Response AddScriptToEvaluateOnNewDocument(
+       const std::string& source,
+@@ -344,6 +346,7 @@ class PageHandler : public DevToolsDomainHandler,
+       pending_downloads_;
+ 
+   bool is_prerendering_allowed_ = true;
++  bool is_document_picture_in_picture_allowed_ = true;
+   base::RepeatingCallback<void(std::string)> prepare_for_reload_callback_;
+   bool have_pending_reload_ = false;
+   std::string pending_script_to_evaluate_on_load_;
 diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
 index ab929ab0fc..944eda1ce3 100644
 --- a/content/browser/devtools/protocol/target_handler.cc
@@ -1101,9 +1207,18 @@ index b0ab17ba10..49a4844a69 100644
    base::WeakPtrFactory<TargetHandler> weak_factory_{this};
  };
 diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
-index 9b4df36bb0..7cad4404e2 100644
+index 9b4df36bb0..8ea4010142 100644
 --- a/content/browser/devtools/protocol_config.json
 +++ b/content/browser/devtools/protocol_config.json
+@@ -163,7 +163,7 @@
+                 "domain": "Page",
+                 "include": ["enable", "disable", "reload", "navigate", "stopLoading", "getNavigationHistory", "navigateToHistoryEntry", "resetNavigationHistory", "captureScreenshot",
+                     "startScreencast", "stopScreencast", "startScreenRecording", "stopScreenRecording", "screencastFrameAck", "handleJavaScriptDialog", "setColorPickerEnabled",
+-                    "bringToFront", "setDownloadBehavior", "getAppManifest", "crash", "close", "setWebLifecycleState", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "setBypassCSP", "getAppId", "getSubApps", "getSiblingSubApps", "addCompilationCache", "setPrerenderingAllowed",
++                    "bringToFront", "setDownloadBehavior", "getAppManifest", "crash", "close", "setWebLifecycleState", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "setBypassCSP", "getAppId", "getSubApps", "getSiblingSubApps", "addCompilationCache", "setPrerenderingAllowed", "setDocumentPictureInPictureAllowed",
+                     "addScriptToEvaluateOnNewDocument", "removeScriptToEvaluateOnNewDocument", "addScriptToEvaluateOnLoad", "removeScriptToEvaluateOnLoad"],
+                 "include_events": ["frameDetached", "colorPicked", "interstitialShown", "interstitialHidden", "javascriptDialogOpening",
+                      "javascriptDialogClosed", "downloadWillBegin", "downloadProgress", "screencastVisibilityChanged", "screencastFrame",
 @@ -202,6 +202,7 @@
              },
              {
@@ -1112,6 +1227,26 @@ index 9b4df36bb0..7cad4404e2 100644
                  "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated", "exposeDevToolsProtocol" ]
              },
              {
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 71d681df08..4d6010b0c1 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -11104,6 +11104,15 @@ void RenderFrameHostImpl::CreateNewWindow(
+     return;
+   }
+ 
++  // ArcMod: an agent's own page may not put a window above the person's.
++  if (params->disposition ==
++          ui::mojom::WindowOpenDisposition::kNewPictureInPicture &&
++      !devtools_instrumentation::IsDocumentPictureInPictureAllowed(
++          frame_tree_node())) {
++    std::move(callback).Run(mojom::CreateNewWindowStatus::kBlocked, nullptr);
++    return;
++  }
++
+   // Otherwise, consume user activation before we proceed. In particular, it is
+   // important to do this before we return from the |opener_suppressed| case
+   // below.
 diff --git a/content/public/browser/devtools_agent_host_client.cc b/content/public/browser/devtools_agent_host_client.cc
 index 429925cb53..c4dab1ff7d 100644
 --- a/content/public/browser/devtools_agent_host_client.cc
@@ -1190,6 +1325,23 @@ index 9f66813915..20c05bba79 100644
    // Called when the number of active WebSocket connections changes
    // The embedder can use this information to update the UI.
    virtual void SetActiveWebSocketConnections(size_t count);
+diff --git a/third_party/blink/public/devtools_protocol/domains/Page.pdl b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+index 3da7a89928..7488017362 100644
+--- a/third_party/blink/public/devtools_protocol/domains/Page.pdl
++++ b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+@@ -1825,6 +1825,12 @@ domain Page
+     parameters
+       boolean isAllowed
+ 
++  # ArcMod: whether the page may open a document picture-in-picture window, which
++  # comes to the front above every other window. It lasts as long as the session.
++  experimental command setDocumentPictureInPictureAllowed
++    parameters
++      boolean isAllowed
++
+   # Get the annotated page content for the main frame.
+   # This is an experimental command that is subject to change.
+   experimental command getAnnotatedPageContent
 diff --git a/third_party/blink/public/devtools_protocol/domains/Target.pdl b/third_party/blink/public/devtools_protocol/domains/Target.pdl
 index 222ac76025..47cc925e12 100644
 --- a/third_party/blink/public/devtools_protocol/domains/Target.pdl
@@ -1252,3 +1404,16 @@ index 222ac76025..47cc925e12 100644
      returns
        # The id of the page opened.
        TargetID targetId
+diff --git a/third_party/blink/renderer/core/inspector/inspector_protocol_config.json b/third_party/blink/renderer/core/inspector/inspector_protocol_config.json
+index 6886876630..07d51cf352 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_protocol_config.json
++++ b/third_party/blink/renderer/core/inspector/inspector_protocol_config.json
+@@ -92,7 +92,7 @@
+             {
+                 "domain": "Page",
+                 "exclude": ["getNavigationHistory", "navigateToHistoryEntry", "resetNavigationHistory", "captureScreenshot", "startScreencast", "stopScreencast", "screencastFrameAck", "handleJavaScriptDialog", "setColorPickerEnabled",
+-                            "getAppManifest", "getAnnotatedPageContent", "setControlNavigations", "processNavigation", "printToPDF", "bringToFront", "setDownloadBehavior", "navigate", "crash", "close", "setWebLifecycleState", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "getAppId", "getSubApps", "getSiblingSubApps", "setSPCTransactionMode", "setRPHRegistrationMode", "setPrerenderingAllowed", "startScreenRecording", "stopScreenRecording"],
++                            "getAppManifest", "getAnnotatedPageContent", "setControlNavigations", "processNavigation", "printToPDF", "bringToFront", "setDownloadBehavior", "navigate", "crash", "close", "setWebLifecycleState", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "getAppId", "getSubApps", "getSiblingSubApps", "setSPCTransactionMode", "setRPHRegistrationMode", "setPrerenderingAllowed", "setDocumentPictureInPictureAllowed", "startScreenRecording", "stopScreenRecording"],
+                 "pass_associated_data": [
+                     "addScriptToEvaluateOnNewDocument",
+                     "addScriptToEvaluateOnLoad"
