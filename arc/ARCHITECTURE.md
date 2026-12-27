@@ -141,6 +141,8 @@ deletes the cookies and resets the protected settings, and with developer mode t
   also if the site signed the person out in between. Deleting cookies, by a site or by the person, deletes the unread ones too.
 - **An upgrade of the cookie database** that changes the values waits for a start with the key.
 - **Protected settings** keep their older check, the HMAC, which needs no key.
+- **Websites' push** stays off, because Chromium's push client would delete every subscription that it can't read. Requests
+  from pages wait, also `getSubscription()`, since an answer would make Chromium drop the subscription.
 - **Payment cards and IBANs** can be removed, but not added or changed: Chromium would write them with an empty number, even
   when a card is only used.
 - Chromium asks the Keychain once per start, so a key that's there later counts from the next start.

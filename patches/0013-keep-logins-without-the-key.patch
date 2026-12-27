@@ -279,6 +279,33 @@ index 2a0c713fe1..1c00ffe0a8 100644
  void CookieOSCryptoDelegate::OnOsCryptReady(
      scoped_refptr<os_crypt_async::Encryptor> encryptor) {
    encryptor_ = std::move(encryptor);
+diff --git a/components/gcm_driver/gcm_driver_desktop.cc b/components/gcm_driver/gcm_driver_desktop.cc
+index c42773016a..9a73371dd6 100644
+--- a/components/gcm_driver/gcm_driver_desktop.cc
++++ b/components/gcm_driver/gcm_driver_desktop.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -515,6 +516,14 @@ void GCMDriverDesktop::OnOsCryptReady(
+     base::OnceCallback<void(scoped_refptr<os_crypt_async::Encryptor>)>
+         io_callback,
+     scoped_refptr<os_crypt_async::Encryptor> encryptor) {
++  // ArcMod: without the Keychain's key the client can't read its store, so it
++  // would delete it, and with it every site's push subscription. Push waits for
++  // a start with the key: requests stay queued, as before any client is ready.
++  // Refusing them would tell sites that their subscriptions are invalid.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      !encryptor->IsEncryptionAvailable()) {
++    return;
++  }
+   io_thread_->PostTask(
+       FROM_HERE, base::BindOnce(std::move(io_callback), std::move(encryptor)));
+ }
 diff --git a/net/cookies/cookie_deletion_info.cc b/net/cookies/cookie_deletion_info.cc
 index 504617645a..dd38ac62eb 100644
 --- a/net/cookies/cookie_deletion_info.cc
