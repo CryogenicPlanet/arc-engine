@@ -19,6 +19,7 @@
 #include "net/base/auth.h"
 #include "chrome/browser/arcmod/arcmod_hooks.h"
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+#include "content/browser/media/session/media_session_impl.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -304,6 +305,16 @@ void ArcMediaObserver::MediaSessionPositionChanged(const std::optional<media_ses
 
 @interface ArcWebContents (ArcMediaAccess)
 - (ArcWebContentsMediaSession*)mediaSession;
+@end
+
+@implementation ArcWebContents (ArcModMedia)
+// For the ArcMod app side: whether the page plays something, also while it waits for data or seeks, when the position's rate
+// is 0. Nil if it never had a media session. Not the session's playback_state, which a page can hold at "playing".
+- (NSNumber*)arcmodMediaIsPlaying {
+  content::WebContents* contents = [self webContents];
+  auto* session = contents ? content::MediaSessionImpl::FromWebContents(contents) : nullptr;
+  return session ? @(session->IsActive()) : nil;
+}
 @end
 
 @interface PiPNSView : NSView
