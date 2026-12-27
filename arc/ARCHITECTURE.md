@@ -141,6 +141,8 @@ deletes the cookies and resets the protected settings, and with developer mode t
   also if the site signed the person out in between. Deleting cookies, by a site or by the person, deletes the unread ones too.
 - **An upgrade of the cookie database** that changes the values waits for a start with the key.
 - **Protected settings** keep their older check, the HMAC, which needs no key.
+- **Payment cards and IBANs** can be removed, but not added or changed: Chromium would write them with an empty number, even
+  when a card is only used.
 - Chromium asks the Keychain once per start, so a key that's there later counts from the next start.
 - **The person is told** by ArcMod, on the notification `ArcModKeyUnavailable`: `error` (0 if there was no key and a new one
   couldn't be saved) and `locked`. ArcMod says that the logins are still there, so only an engine that keeps them may post it.

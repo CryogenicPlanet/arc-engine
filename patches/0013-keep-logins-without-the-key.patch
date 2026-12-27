@@ -151,6 +151,97 @@ index 39a1bd2a25..214df3f59f 100644
    // Gets the list of content types that are blocked at the OS level.
    void HandleGetSystemDeniedPermissions(const base::ListValue& args);
  
+diff --git a/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc b/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc
+index b162463066..f8d1582586 100644
+--- a/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc
++++ b/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc
+@@ -19,6 +19,7 @@
+ #include "base/check.h"
+ #include "base/check_deref.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
+ #include "base/feature_list.h"
+@@ -218,6 +219,14 @@ constexpr std::string_view kSerializedValueEncrypted =
+ constexpr std::string_view kPaymentInstrumentCreationOptionsTable =
+     "payment_instrument_creation_options";
+ 
++// ArcMod: a session may start without the Keychain's key. Encrypting then fails
++// and leaves an empty value, which must not replace a good one.
++bool IsKeyUnavailable(const os_crypt_async::Encryptor& encryptor) {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "arcmod-host-app") &&
++         !encryptor.IsEncryptionAvailable();
++}
++
+ void BindEncryptedStringToColumn(sql::Statement* s,
+                                  int column_index,
+                                  const std::string& value,
+@@ -698,6 +707,10 @@ bool PaymentsAutofillTable::GetMaskedBankAccounts(
+ }
+ 
+ bool PaymentsAutofillTable::AddLocalIban(const Iban& iban) {
++  if (IsKeyUnavailable(*encryptor())) {
++    return false;
++  }
++
+   sql::Statement s;
+   sql::CachedInsertBuilder(
+       SQL_FROM_HERE, *db(), s, kLocalIbansTable,
+@@ -707,6 +720,10 @@ bool PaymentsAutofillTable::AddLocalIban(const Iban& iban) {
+ }
+ 
+ bool PaymentsAutofillTable::UpdateLocalIban(const Iban& iban) {
++  if (IsKeyUnavailable(*encryptor())) {
++    return false;
++  }
++
+   DCHECK(base::Uuid::ParseCaseInsensitive(iban.guid()).is_valid());
+ 
+   std::unique_ptr<Iban> old_iban = GetLocalIban(iban.guid());
+@@ -768,6 +785,10 @@ bool PaymentsAutofillTable::GetLocalIbans(std::vector<std::unique_ptr<Iban>>* ib
+ }
+ 
+ bool PaymentsAutofillTable::AddCreditCard(const CreditCard& credit_card) {
++  if (IsKeyUnavailable(*encryptor())) {
++    return false;
++  }
++
+   // We have 2 independent DB operations:
+   // 1. Insert a credit_card
+   // 2. Insert a CVC.
+@@ -803,6 +824,10 @@ bool PaymentsAutofillTable::AddCreditCard(const CreditCard& credit_card) {
+ }
+ 
+ bool PaymentsAutofillTable::UpdateCreditCard(const CreditCard& credit_card) {
++  if (IsKeyUnavailable(*encryptor())) {
++    return false;
++  }
++
+   DCHECK(base::Uuid::ParseCaseInsensitive(credit_card.guid()).is_valid());
+ 
+   std::unique_ptr<CreditCard> old_credit_card =
+@@ -836,13 +861,18 @@ bool PaymentsAutofillTable::UpdateLocalCvc(const std::string& guid,
+                                    const std::u16string& cvc) {
+   std::unique_ptr<CreditCard> old_credit_card = GetCreditCard(guid);
+   CHECK(old_credit_card);
+-  if (old_credit_card->cvc() == cvc) {
++  // Without the key, a CVC that is there looks empty too.
++  const bool key_unavailable = IsKeyUnavailable(*encryptor());
++  if (old_credit_card->cvc() == cvc && !(key_unavailable && cvc.empty())) {
+     return false;
+   }
+   if (cvc.empty()) {
+     // Delete the CVC record if the new CVC is empty.
+     return sql::DeleteWhereColumnEq(*db(), kLocalStoredCvcTable, kGuid, guid);
+   }
++  if (key_unavailable) {
++    return false;
++  }
+   sql::Statement cvc_statement;
+   // The INSERT OR REPLACE inserts the new or updates an existing card.
+   // In particular, it gracefully handles the case where an entry for `guid`
 diff --git a/components/cookie_config/cookie_store_util.cc b/components/cookie_config/cookie_store_util.cc
 index 2a0c713fe1..1c00ffe0a8 100644
 --- a/components/cookie_config/cookie_store_util.cc
