@@ -569,7 +569,7 @@ index f0c512664f..87afc34856 100644
  }
  
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 1289aceab0..370422ba85 100644
+index 1289aceab0..29f58c84cf 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,8 @@
@@ -607,22 +607,25 @@ index 1289aceab0..370422ba85 100644
  }
  
  // static
-@@ -3108,6 +3115,14 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+@@ -3108,6 +3115,17 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
  void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
      base::CommandLine* command_line,
      int child_process_id) {
 +  // ArcMod: renderers of an Arc-hosted engine run Arc's frame agent.
 +  // The GPU process skips the same debugging aid as the browser process.
++  // The network service keeps cookies whose key it can't have now.
 +  if (const std::string type =
 +          command_line->GetSwitchValueASCII(switches::kProcessType);
 +      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
-+      (type == switches::kRendererProcess || type == switches::kGpuProcess)) {
++      (type == switches::kRendererProcess || type == switches::kGpuProcess ||
++       command_line->GetSwitchValueASCII(switches::kUtilitySubType) ==
++           network::mojom::NetworkService::Name_)) {
 +    command_line->AppendSwitch("arcmod-host-app");
 +  }
    crash_keys::AppendStringAnnotationsCommandLineSwitch(command_line);
  #if BUILDFLAG(IS_MAC)
    std::unique_ptr<metrics::ClientInfo> client_info =
-@@ -5811,6 +5826,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5811,6 +5829,10 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -633,7 +636,7 @@ index 1289aceab0..370422ba85 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7634,6 +7653,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7634,6 +7656,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
      mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
    CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
  
@@ -645,7 +648,7 @@ index 1289aceab0..370422ba85 100644
    // Direct launch schemes (google-chrome:, chromium:) are not supported on
    // Android.
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
-@@ -7739,6 +7763,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7739,6 +7766,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {

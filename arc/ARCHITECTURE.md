@@ -131,6 +131,17 @@ With remote debugging on in `chrome://inspect`, ArcMod asks about every connecti
 - **Tests.** The app "Test Agent" is signed by anyone, so it only exists when the bundle identifier is ArcMod's validation
   app *and* the test Keychain is in use. The test Keychain's key is public, so a list signed with it counts nowhere else.
 
+## Without the Keychain's key (`0013-keep-logins-without-the-key.patch`)
+
+Chromium takes a key that it can't have at this start (a refused question, a locked Keychain) for one that's gone: it
+deletes the cookies and resets the protected settings, and with developer mode the loaded extensions go off. Here:
+
+- **Cookies** that it can't read stay in the database, and the store remembers them without their values. The person is
+  signed out for that session, and cookies set in it are only in memory. The next start with the key has the old ones back,
+  also if the site signed the person out in between. Deleting cookies, by a site or by the person, deletes the unread ones too.
+- **Protected settings** keep their older check, the HMAC, which needs no key.
+- Chromium asks the Keychain once per start, so a key that's there later counts from the next start.
+
 ## ArcMod's own actions for agents (`arc_mod_handler.cc`, `arc_ui_agents.mm`)
 
 The DevTools domain `ArcMod` (`arcmod_protocol.pdl`) lets an agent ask ArcMod for something: `ArcMod.call` with a name and

@@ -1,0 +1,376 @@
+diff --git a/components/cookie_config/cookie_store_util.cc b/components/cookie_config/cookie_store_util.cc
+index 2a0c713fe1..1c00ffe0a8 100644
+--- a/components/cookie_config/cookie_store_util.cc
++++ b/components/cookie_config/cookie_store_util.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "components/cookie_config/cookie_store_util.h"
+ 
++#include "base/command_line.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -55,6 +56,7 @@ class CookieOSCryptoDelegate : public net::CookieCryptoDelegate {
+                      std::string* ciphertext) override;
+   bool DecryptString(const std::string& ciphertext,
+                      std::string* plaintext) override;
++  bool MayDecryptLater(const std::string& ciphertext) override;
+ 
+  private:
+   void OnOsCryptReady(scoped_refptr<os_crypt_async::Encryptor> encryptor);
+@@ -112,6 +114,16 @@ bool CookieOSCryptoDelegate::DecryptString(const std::string& ciphertext,
+   return encryptor_->DecryptString(ciphertext, plaintext);
+ }
+ 
++bool CookieOSCryptoDelegate::MayDecryptLater(
++    const std::string& ciphertext) {
++  std::string plaintext;
++  os_crypt_async::Encryptor::DecryptFlags flags;
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "arcmod-host-app") &&
++         !encryptor_->DecryptString(ciphertext, &plaintext, &flags) &&
++         flags.temporarily_unavailable;
++}
++
+ void CookieOSCryptoDelegate::OnOsCryptReady(
+     scoped_refptr<os_crypt_async::Encryptor> encryptor) {
+   encryptor_ = std::move(encryptor);
+diff --git a/net/cookies/cookie_monster.cc b/net/cookies/cookie_monster.cc
+index 6e6a65160e..236f3ef6a9 100644
+--- a/net/cookies/cookie_monster.cc
++++ b/net/cookies/cookie_monster.cc
+@@ -864,6 +864,14 @@ void CookieMonster::DeleteAllCreatedInTimeRange(const TimeRange& creation_range,
+                                                 DeleteCallback callback) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
++  if (store_) {
++    store_->DeleteUnreadCookies(base::BindRepeating(
++        [](const TimeRange& range, const CanonicalCookie& cookie) {
++          return range.Contains(cookie.CreationDate());
++        },
++        creation_range));
++  }
++
+   uint32_t num_deleted = 0;
+   for (auto it = cookies_.begin(); it != cookies_.end();) {
+     auto curit = it;
+@@ -981,6 +989,10 @@ void CookieMonster::DeleteMatchingCookies(DeletePredicate predicate,
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   DCHECK(predicate);
+ 
++  if (store_) {
++    store_->DeleteUnreadCookies(predicate);
++  }
++
+   uint32_t num_deleted = 0;
+   for (auto it = cookies_.begin(); it != cookies_.end();) {
+     auto curit = it;
+diff --git a/net/cookies/cookie_monster.h b/net/cookies/cookie_monster.h
+index def3c97a3f..312189c0bc 100644
+--- a/net/cookies/cookie_monster.h
++++ b/net/cookies/cookie_monster.h
+@@ -961,6 +961,11 @@ class NET_EXPORT CookieMonster::PersistentCookieStore
+   virtual void UpdateCookieAccessTime(const CanonicalCookie& cc) = 0;
+   virtual void DeleteCookie(const CanonicalCookie& cc) = 0;
+ 
++  // ArcMod: deletes cookies that the store keeps but couldn't read, and so
++  // didn't return from Load(). `predicate` can't rely on their values.
++  virtual void DeleteUnreadCookies(
++      const CookieStore::DeletePredicate& predicate) {}
++
+   // Instructs the store to not discard session only cookies on shutdown.
+   virtual void SetForceKeepSessionState() = 0;
+ 
+diff --git a/net/extras/sqlite/cookie_crypto_delegate.h b/net/extras/sqlite/cookie_crypto_delegate.h
+index 61648f2cea..3ecfdd50f0 100644
+--- a/net/extras/sqlite/cookie_crypto_delegate.h
++++ b/net/extras/sqlite/cookie_crypto_delegate.h
+@@ -41,6 +41,10 @@ class COMPONENT_EXPORT(NET_EXTRAS) CookieCryptoDelegate {
+   // callback from `Init` has run. This method can be called on any sequence.
+   virtual bool DecryptString(const std::string& ciphertext,
+                              std::string* plaintext) = 0;
++
++  // ArcMod: whether another start may be able to decrypt `ciphertext`, because
++  // its key exists but can't be had now, such as when the person refused it.
++  virtual bool MayDecryptLater(const std::string& ciphertext);
+ };
+ 
+ }  // namespace net
+diff --git a/net/extras/sqlite/sqlite_persistent_cookie_store.cc b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
+index 2d8514c065..21964f9e0c 100644
+--- a/net/extras/sqlite/sqlite_persistent_cookie_store.cc
++++ b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
+@@ -408,6 +408,9 @@ class SQLitePersistentCookieStore::Backend
+   // Batch a cookie deletion.
+   void DeleteCookie(const CanonicalCookie& cc);
+ 
++  // ArcMod: see PersistentCookieStore. Runs on the client's sequence.
++  void DeleteUnread(const CookieStore::DeletePredicate& predicate);
++
+   size_t GetQueueLengthForTesting();
+ 
+   // Post background delete of all cookies that match |cookies|.
+@@ -512,9 +515,13 @@ class SQLitePersistentCookieStore::Backend
+       PendingOperationsMap;
+   PendingOperationsMap pending_ GUARDED_BY(lock_);
+   PendingOperationsMap::size_type num_pending_ GUARDED_BY(lock_) = 0;
+-  // Guard |cookies_|, |pending_|, |num_pending_|.
++  // Guard |cookies_|, |pending_|, |num_pending_|, |unread_|.
+   base::Lock lock_;
+ 
++  // ArcMod: cookies that stay in the database although they can't be read at
++  // this start, because a later one may have their key. The values aren't real.
++  std::map<UniqueCookieKey, CanonicalCookie> unread_ GUARDED_BY(lock_);
++
+   // Temporary buffer for cookies loaded from DB. Accumulates cookies to reduce
+   // the number of messages sent to the client runner. Sent back in response to
+   // individual load requests for domain keys or when all loading completes.
+@@ -533,6 +540,10 @@ class SQLitePersistentCookieStore::Backend
+   bool first_load_and_notify_in_background_ = true;
+ };
+ 
++bool CookieCryptoDelegate::MayDecryptLater(const std::string& ciphertext) {
++  return false;
++}
++
+ namespace {
+ 
+ // Possible values for the 'priority' column.
+@@ -926,6 +937,11 @@ bool SQLitePersistentCookieStore::Backend::LoadCookiesForDomains(
+     return false;
+   }
+ 
++  auto count_unread = [&] {
++    base::AutoLock locked(lock_);
++    return unread_.size();
++  };
++  const size_t unread = count_unread();
+   std::vector<std::unique_ptr<CanonicalCookie>> cookies;
+   absl::flat_hash_set<std::string> top_frame_site_keys_to_delete;
+   std::vector<NonCanonicalCookieDeleteInfo> non_canonical_cookies_to_delete;
+@@ -945,7 +961,7 @@ bool SQLitePersistentCookieStore::Backend::LoadCookiesForDomains(
+   if (ok) {
+     base::AutoLock locked(lock_);
+     std::move(cookies.begin(), cookies.end(), std::back_inserter(cookies_));
+-  } else {
++  } else if (count_unread() == unread) {
+     // There were some cookies that were in database but could not be loaded
+     // and handed over to CookieMonster. This is trouble since it means that
+     // if some website tries to send them again, CookieMonster won't know to
+@@ -1026,6 +1042,7 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+     std::string domain = statement.ColumnString(1);
+     std::string value = statement.ColumnString(4);
+     std::string encrypted_value = statement.ColumnString(13);
++    bool unread = false;
+     const bool encrypted_and_plaintext_values =
+         !value.empty() && !encrypted_value.empty();
+     UMA_HISTOGRAM_BOOLEAN("Cookie.EncryptedAndPlaintextValues",
+@@ -1045,19 +1062,23 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+         continue;
+       }
+       bool decrypt_ok = crypto_->DecryptString(encrypted_value, &value);
+-      if (!decrypt_ok) {
++      unread = !decrypt_ok && crypto_->MayDecryptLater(encrypted_value);
++      if (!decrypt_ok && !unread) {
+         RecordCookieLoadProblem(CookieLoadProblem::kDecryptFailed);
+         ok = false;
+         continue;
+       }
+       std::string correct_hash = crypto::SHA256HashString(domain);
+-      if (!base::StartsWith(value, correct_hash,
+-                            base::CompareCase::SENSITIVE)) {
++      if (unread) {
++        value = "unread";
++      } else if (!base::StartsWith(value, correct_hash,
++                                   base::CompareCase::SENSITIVE)) {
+         RecordCookieLoadProblem(CookieLoadProblem::kHashFailed);
+         ok = false;
+         continue;
++      } else {
++        value = value.substr(correct_hash.length());
+       }
+-      value = value.substr(correct_hash.length());
+     }
+ 
+     // If we can't create a CookiePartitionKey from SQL values, we delete any
+@@ -1094,6 +1115,13 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+         DBCookieSourceTypeToCookieSourceType(
+             static_cast<DBCookieSourceType>(statement.ColumnInt(18))),      //
+         CanonicalCookieFromStorageCallSite::kSqlitePersistentCookieStore);  //
++    if (unread) {
++      if (cc) {
++        base::AutoLock locked(lock_);
++        unread_.insert_or_assign(cc->StrictlyUniqueKey(), std::move(*cc));
++      }
++      continue;
++    }
+     if (cc) {
+       DLOG_IF(WARNING, cc->CreationDate() > Time::Now())
+           << "CreationDate too recent";
+@@ -1229,6 +1257,24 @@ void SQLitePersistentCookieStore::Backend::DeleteCookie(
+   BatchOperation(PendingOperation::OperationType::kDelete, cc);
+ }
+ 
++void SQLitePersistentCookieStore::Backend::DeleteUnread(
++    const CookieStore::DeletePredicate& predicate) {
++  std::vector<CanonicalCookie> deleted;
++  {
++    base::AutoLock locked(lock_);
++    std::erase_if(unread_, [&](const auto& unread) {
++      const bool matches = predicate.Run(unread.second);
++      if (matches) {
++        deleted.push_back(unread.second);
++      }
++      return matches;
++    });
++  }
++  for (const CanonicalCookie& cookie : deleted) {
++    DeleteCookie(cookie);
++  }
++}
++
+ void SQLitePersistentCookieStore::Backend::BatchOperation(
+     PendingOperation::OperationType op,
+     const CanonicalCookie& cc) {
+@@ -1308,7 +1354,9 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
+ 
+   sql::Statement add_statement(db()->GetCachedStatement(
+       SQL_FROM_HERE,
+-      "INSERT INTO cookies (creation_utc, host_key, top_frame_site_key, name, "
++      // ArcMod: only an unread cookie can be there already.
++      "INSERT OR REPLACE INTO cookies "
++      "(creation_utc, host_key, top_frame_site_key, name, "
+       "value, encrypted_value, path, expires_utc, is_secure, is_httponly, "
+       "last_access_utc, has_expires, is_persistent, priority, samesite, "
+       "source_scheme, source_port, last_update_utc, source_type, "
+@@ -1396,6 +1444,9 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
+           if (!add_statement.Run()) {
+             DLOG(WARNING) << "Could not add a cookie to the DB.";
+             RecordCookieCommitProblem(CookieCommitProblem::kAdd);
++          } else {
++            base::AutoLock locked(lock_);
++            unread_.erase(po->cc().StrictlyUniqueKey());
+           }
+           break;
+ 
+@@ -1420,6 +1471,11 @@ void SQLitePersistentCookieStore::Backend::DoCommit() {
+           break;
+ 
+         case PendingOperation::OperationType::kDelete:
++          if (base::AutoLock locked(lock_);
++              unread_.contains(po->cc().StrictlyUniqueKey())) {
++            // It's for another cookie, set since then and never saved.
++            break;
++          }
+           delete_statement.Reset(true);
+           delete_statement.BindString(0, po->cc().Name());
+           delete_statement.BindString(1, po->cc().Domain());
+@@ -1615,6 +1671,11 @@ void SQLitePersistentCookieStore::DeleteCookie(const CanonicalCookie& cc) {
+   backend_->DeleteCookie(cc);
+ }
+ 
++void SQLitePersistentCookieStore::DeleteUnreadCookies(
++    const CookieStore::DeletePredicate& predicate) {
++  backend_->DeleteUnread(predicate);
++}
++
+ void SQLitePersistentCookieStore::SetForceKeepSessionState() {
+   // This store never discards session-only cookies, so this call has no effect.
+ }
+diff --git a/net/extras/sqlite/sqlite_persistent_cookie_store.h b/net/extras/sqlite/sqlite_persistent_cookie_store.h
+index ebc5848a0f..bada86fef3 100644
+--- a/net/extras/sqlite/sqlite_persistent_cookie_store.h
++++ b/net/extras/sqlite/sqlite_persistent_cookie_store.h
+@@ -72,6 +72,8 @@ class COMPONENT_EXPORT(NET_EXTRAS) SQLitePersistentCookieStore
+   void AddCookie(const CanonicalCookie& cc) override;
+   void UpdateCookieAccessTime(const CanonicalCookie& cc) override;
+   void DeleteCookie(const CanonicalCookie& cc) override;
++  void DeleteUnreadCookies(
++      const CookieStore::DeletePredicate& predicate) override;
+   void SetForceKeepSessionState() override;
+   void SetBeforeCommitCallback(base::RepeatingClosure callback) override;
+   void Flush(base::OnceClosure callback) override;
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 512fd635fa..e600ca0378 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -386,6 +386,7 @@ class CookieOSCryptAsyncDelegate : public net::CookieCryptoDelegate {
+                      std::string* ciphertext) override;
+   bool DecryptString(const std::string& ciphertext,
+                      std::string* plaintext) override;
++  bool MayDecryptLater(const std::string& ciphertext) override;
+ 
+  private:
+   void InitCallback(
+@@ -420,6 +421,16 @@ bool CookieOSCryptAsyncDelegate::DecryptString(const std::string& ciphertext,
+   return instance_->DecryptString(ciphertext, plaintext);
+ }
+ 
++bool CookieOSCryptAsyncDelegate::MayDecryptLater(
++    const std::string& ciphertext) {
++  std::string plaintext;
++  os_crypt_async::Encryptor::DecryptFlags flags;
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "arcmod-host-app") &&
++         !instance_->DecryptString(ciphertext, &plaintext, &flags) &&
++         flags.temporarily_unavailable;
++}
++
+ void CookieOSCryptAsyncDelegate::InitCallback(
+     mojo::Remote<network::mojom::CookieEncryptionProvider> lifetime,
+     scoped_refptr<os_crypt_async::Encryptor> encryptor) {
+diff --git a/services/network/session_cleanup_cookie_store.cc b/services/network/session_cleanup_cookie_store.cc
+index 8f1a61fb4f..a57d1636ab 100644
+--- a/services/network/session_cleanup_cookie_store.cc
++++ b/services/network/session_cleanup_cookie_store.cc
+@@ -114,6 +114,11 @@ void SessionCleanupCookieStore::DeleteCookie(const net::CanonicalCookie& cc) {
+   persistent_store_->DeleteCookie(cc);
+ }
+ 
++void SessionCleanupCookieStore::DeleteUnreadCookies(
++    const net::CookieStore::DeletePredicate& predicate) {
++  persistent_store_->DeleteUnreadCookies(predicate);
++}
++
+ void SessionCleanupCookieStore::SetForceKeepSessionState() {
+   force_keep_session_state_ = true;
+ }
+diff --git a/services/network/session_cleanup_cookie_store.h b/services/network/session_cleanup_cookie_store.h
+index 001e5518f2..577f855024 100644
+--- a/services/network/session_cleanup_cookie_store.h
++++ b/services/network/session_cleanup_cookie_store.h
+@@ -51,6 +51,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) SessionCleanupCookieStore
+   void AddCookie(const net::CanonicalCookie& cc) override;
+   void UpdateCookieAccessTime(const net::CanonicalCookie& cc) override;
+   void DeleteCookie(const net::CanonicalCookie& cc) override;
++  void DeleteUnreadCookies(
++      const net::CookieStore::DeletePredicate& predicate) override;
+   void SetForceKeepSessionState() override;
+   void SetBeforeCommitCallback(base::RepeatingClosure callback) override;
+   void Flush(base::OnceClosure callback) override;
+diff --git a/services/preferences/tracked/pref_hash_filter.cc b/services/preferences/tracked/pref_hash_filter.cc
+index 60c392be34..52e591bf85 100644
+--- a/services/preferences/tracked/pref_hash_filter.cc
++++ b/services/preferences/tracked/pref_hash_filter.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "base/check_is_test.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/hash/hash.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -263,6 +264,13 @@ void PrefHashFilter::OnEncryptorReceived(
+     scoped_refptr<os_crypt_async::Encryptor> encryptor) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   CHECK(encrypted_hashing_enabled_ && deferred_task_runner_);
++  // ArcMod: the person refused the key, or the Keychain is locked. Every
++  // setting would look tampered with and be reset, the list of extensions too.
++  // The HMACs have been checked, and the next start with the key goes by them.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      !encryptor->IsEncryptionAvailable()) {
++    return;
++  }
+   encryptor_ = encryptor;
+   deferred_task_runner_->Start();
+ }
