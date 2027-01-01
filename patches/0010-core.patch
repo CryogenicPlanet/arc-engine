@@ -311,7 +311,7 @@ index c5dd18784f..e31f3eb1c2 100644
      // Both LoadDataWithBaseURL and Android PDF navigations are special cases
      // that need to define a virtual URL to display, which differs from the
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index 031d41c19c..83168cd763 100644
+index 031d41c19c..a99072bc36 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
 @@ -4,6 +4,9 @@
@@ -344,7 +344,28 @@ index 031d41c19c..83168cd763 100644
  }
  
  void RenderWidgetHostViewMac::DestroyCompositorForShutdown() {
-@@ -631,8 +646,29 @@ void RenderWidgetHostViewMac::WasOccluded() {
+@@ -586,7 +601,20 @@ void RenderWidgetHostViewMac::NotifyHostAndDelegateOnWasShown(
+   const bool has_saved_frame =
+       browser_compositor_->GetDelegatedFrameHost()->HasSavedFrame();
+ 
++  // WasOccluded() lets a hosted view keep its compositor. Nothing below then
++  // attaches one, which is what embeds the current surface, and a page gets a
++  // new surface when it enters the back/forward cache. So embed it here.
++  const bool kept_compositor =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("arcmod-host-app") &&
++      browser_compositor_->GetCompositor();
++
+   browser_compositor_->SetRenderWidgetHostIsHidden(false);
++  if (kept_compositor) {
++    browser_compositor_->GetDelegatedFrameHost()->WasShown(
++        browser_compositor_->GetRendererLocalSurfaceId(),
++        browser_compositor_->GetRendererSize(),
++        /*record_tab_switch_time_request=*/{});
++  }
+ 
+   // If the frame for the renderer is already available, then the
+   // tab-switching time is the presentation time for the browser-compositor.
+@@ -631,8 +659,29 @@ void RenderWidgetHostViewMac::WasOccluded() {
      return;
    }
  
@@ -375,7 +396,7 @@ index 031d41c19c..83168cd763 100644
  
    // Headless mode forces focus change propagation inside Focus(), since there
    // is no NSWindow to deliver the normal focus change notifications. As a
-@@ -1221,11 +1257,21 @@ void RenderWidgetHostViewMac::CopyFromSurfaceImpl(
+@@ -1221,11 +1270,21 @@ void RenderWidgetHostViewMac::CopyFromSurfaceImpl(
    }
    // TODO(crbug.com/40743791): Resolve potential differences between display
    // info caches in RenderWidgetHostViewMac and BrowserCompositorMac.
